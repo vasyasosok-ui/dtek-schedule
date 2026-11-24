@@ -1,0 +1,137 @@
+{
+  "days": {
+    "2026-12-05": {
+      "offMinutes": 780,
+      "onMinutes": 660,
+      "updatedAt": "01:02 06.12.2026",
+      "recordedAt": "2026-12-05T23:14:51.521Z"
+    },
+    "2026-12-06": {
+      "offMinutes": 570,
+      "onMinutes": 870,
+      "updatedAt": "00:34 07.12.2026",
+      "recordedAt": "2026-12-06T22:44:08.358Z"
+    },
+    "2026-12-07": {
+      "offMinutes": 780,
+      "onMinutes": 660,
+      "updatedAt": "23:48 07.12.2026",
+      "recordedAt": "2026-12-07T21:56:20.954Z"
+    },
+    "2026-12-08": {
+      "offMinutes": 810,
+      "onMinutes": 630,
+      "updatedAt": "23:46 08.12.2026",
+      "recordedAt": "2026-12-08T21:54:44.387Z"
+    },
+    "2026-12-09": {
+      "offMinutes": 900,
+      "onMinutes": 540,
+      "updatedAt": "23:06 09.12.2026",
+      "recordedAt": "2026-12-09T21:08:23.613Z"
+    },
+    "2026-12-10": {
+      "offMinutes": 720,
+      "onMinutes": 720,
+      "updatedAt": "23:48 10.12.2026",
+      "recordedAt": "2026-12-10T22:01:59.861Z"
+    },
+    "2026-12-11": {
+      "offMinutes": 720,
+      "onMinutes": 720,
+      "updatedAt": "23:34 11.12.2026",
+      "recordedAt": "2026-12-11T21:39:26.182Z"
+    },
+    "2026-12-12": {
+      "offMinutes": 630,
+      "onMinutes": 810,
+      "updatedAt": "01:20 13.12.2026",
+      "recordedAt": "2026-12-12T23:28:48.032Z"
+    },
+    "2026-12-13": {
+      "offMinutes": 630,
+      "onMinutes": 810,
+      "updatedAt": "23:50 13.12.2026",
+      "recordedAt": "2026-12-13T21:59:37.053Z"
+    },
+    "2026-12-14": {
+      "offMinutes": 750,
+      "onMinutes": 690,
+      "updatedAt": "23:49 14.12.2026",
+      "recordedAt": "2026-12-14T21:59:28.429Z"
+    },
+    "2026-12-15": {
+      "offMinutes": 600,
+      "onMinutes": 840,
+      "updatedAt": "22:34 15.12.2026",
+      "recordedAt": "2026-12-15T20:45:30.268Z"
+    },
+    "2026-12-16": {
+      "offMinutes": 1050,
+      "onMinutes": 390,
+      "updatedAt": "03:17 17.12.2026",
+      "recordedAt": "2026-12-17T01:32:16.520Z"
+    },
+    "2026-12-17": {
+      "offMinutes": 960,
+      "onMinutes": 480,
+      "updatedAt": "23:21 17.12.2026",
+      "recordedAt": "2026-12-17T21:34:32.041Z"
+    },
+    "2026-12-18": {
+      "offMinutes": 1020,
+      "onMinutes": 420,
+      "updatedAt": "23:20 18.12.2026",
+      "recordedAt": "2026-12-18T21:32:27.438Z"
+    },
+    "2026-12-19": {
+      "offMinutes": 870,
+      "onMinutes": 570,
+      "updatedAt": "23:48 19.12.2026",
+      "recordedAt": "2026-12-19T21:58:06.313Z"
+    },
+    "2026-12-20": {
+      "offMinutes": 690,
+      "onMinutes": 750,
+      "updatedAt": "23:34 20.12.2026",
+      "recordedAt": "2026-12-20T21:43:35.221Z"
+    },
+    "2026-12-21": {
+      "offMinutes": 570,
+      "onMinutes": 870,
+      "updatedAt": "23:32 21.12.2026",
+      "recordedAt": "2026-12-21T21:36:49.212Z"
+    },
+    "2026-12-22": {
+      "offMinutes": 390,
+      "onMinutes": 1050,
+      "updatedAt": "23:19 22.12.2026",
+      "recordedAt": "2026-12-22T21:31:13.552Z"
+    },
+    "2026-12-23": {
+      "offMinutes": 150,
+      "onMinutes": 1290,
+      "updatedAt": "23:32 23.12.2026",
+      "recordedAt": "2026-12-23T21:34:43.236Z"
+    },
+    "2026-12-24": {
+      "offMinutes": 0,
+      "onMinutes": 1440,
+      "updatedAt": "23:32 24.12.2026",
+      "recordedAt": "2026-12-24T21:32:34.524Z"
+    },
+    "2026-12-25": {
+      "offMinutes": 0,
+      "onMinutes": 1440,
+      "updatedAt": "19:16 25.12.2026",
+      "recordedAt": "2026-12-25T17:20:41.197Z"
+    },
+    "2026-12-26": {
+      "offMinutes": 0,
+      "onMinutes": 1440,
+      "updatedAt": "22:16 26.12.2026",
+      "recordedAt": "2026-12-26T20:18:19.048Z"
+    }
+  },
+  "lastSentWeekEnd": "2026-12-20"
+}
