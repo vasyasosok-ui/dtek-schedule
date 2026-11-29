@@ -7,13 +7,14 @@ export const shutdownsPages = {
   o: "https://www.dtek-oem.com.ua/ua/shutdowns",
   d: "https://www.dtek-dem.com.ua/ua/shutdowns",
 }
+
 export const SHUTDOWNS_PAGE =
   shutdownsPages[String(process.env.REGION).toLocaleLowerCase()] ??
-  shutdownsPages["kr"]
-export const SHUTDOWNS_DATA_MATCHER = /fact\s*=\s*(\{.*\})/s
+  shutdownsPages["dn"]
 
-const GROUP_PREFIX = "GPV"
-export const GROUP = `${GROUP_PREFIX}${process.env.GROUP}`
+export const ADDRESS_CITY = process.env.CITY ?? "м. Кривий Ріг"
+export const ADDRESS_STREET = process.env.STREET ?? "вул. Караманиць Федора"
+export const ADDRESS_HOUSE = process.env.HOUSE ?? "53"
 
 export const PowerState = Object.freeze({
   ON: "yes",
@@ -23,8 +24,8 @@ export const PowerState = Object.freeze({
 })
 
 export const DayTitle = Object.freeze({
-  TODAY: "⚡️ Графік відключень на сьогодні",
-  TOMORROW: "🔮 Графік відключень на завтра",
+  TODAY: "Графік відключень на сьогодні",
+  TOMORROW: "Графік відключень на завтра",
 })
 
 export const hours = Array.from({ length: 24 }).map((_, i) => i)
@@ -35,7 +36,7 @@ export const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID
 export const LAST_MESSAGE_FILE = path.resolve(
   "artifacts",
   process.env.TARGET ?? "",
-  "last-message.json",
+  "last-message.json"
 )
 
 export const RETRIES_MAX_COUNT = 5
