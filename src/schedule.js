@@ -1,43 +1,594 @@
-import path from "node:path"
+import { chromium } from "playwright"
 
-export const shutdownsPages = {
-  k: "https://www.dtek-kem.com.ua/ua/shutdowns",
-  kr: "https://www.dtek-krem.com.ua/ua/shutdowns",
-  dn: "https://www.dtek-dnem.com.ua/ua/shutdowns",
-  o: "https://www.dtek-oem.com.ua/ua/shutdowns",
-  d: "https://www.dtek-dem.com.ua/ua/shutdowns",
+import {
+  checkIsNight,
+  createPeriod,
+  getCurrentTime,
+  getNextDay,
+  loadLastMessage,
+  saveLastMessage,
+  useSchedule,
+} from "./helpers.js"
+import {
+  ADDRESS_CITY,
+  ADDRESS_HOUSE,
+  ADDRESS_STREET,
+  DayTitle,
+  hours,
+  PowerState,
+  SHUTDOWNS_PAGE,
+  TELEGRAM_BOT_TOKEN,
+  TELEGRAM_CHAT_ID,
+  RETRIES_TIMEOUT,
+  RETRIES_MAX_COUNT,
+} from "./constants.js"
+
+const ADDRESS_KEY = "ADDRESS"
+
+function mapCellClassToPowerState(className = "") {
+  const classes = String(className)
+    .split(/\s+/)
+    .map((c) => c.trim())
+    .filter(Boolean)
+
+  if (classes.includes("cell-scheduled")) return PowerState.OFF
+  if (classes.includes("cell-first-half")) return PowerState.HALF_OFF
+  if (classes.includes("cell-second-half")) return PowerState.HALF_ON
+  if (classes.includes("cell-non-scheduled")) return PowerState.ON
+
+  return null
 }
 
-export const SHUTDOWNS_PAGE =
-  shutdownsPages[String(process.env.REGION).toLocaleLowerCase()] ??
-  shutdownsPages["dn"]
+function parseDateFromTabText(text = "", fallbackDate = new Date()) {
+  const match = String(text).match(/(\d{1,2})\.(\d{1,2})\.(\d{2,4})/)
+  if (!match) {
+    const utcMidday = new Date(
+      Date.UTC(
+        fallbackDate.getUTCFullYear(),
+        fallbackDate.getUTCMonth(),
+        fallbackDate.getUTCDate(),
+        12,
+        0,
+        0
+      )
+    )
+    return Math.floor(utcMidday.getTime() / 1000)
+  }
 
-export const ADDRESS_CITY = process.env.CITY ?? "м. Кривий Ріг"
-export const ADDRESS_STREET = process.env.STREET ?? "вул. Караманиць Федора"
-export const ADDRESS_HOUSE = process.env.HOUSE ?? "53"
+  const day = Number(match[1])
+  const month = Number(match[2]) - 1
+  let year = Number(match[3])
+  if (year < 100) year += 2000
 
-export const PowerState = Object.freeze({
-  ON: "yes",
-  OFF: "no",
-  HALF_ON: "second",
-  HALF_OFF: "first",
+  const utcMidday = new Date(Date.UTC(year, month, day, 12, 0, 0))
+  return Math.floor(utcMidday.getTime() / 1000)
+}
+
+async function selectAutocompleteOption(page, inputLocator, value) {
+  await inputLocator.waitFor({ state: "visible", timeout: 15000 })
+  await inputLocator.click()
+  await inputLocator.fill("")
+  await inputLocator.type(value, { delay: 60 })
+
+  const optionSelectors = [
+    ".autocomplete-items div",
+    ".autocomplete-suggestion",
+    ".ui-menu-item",
+    "[role='option']",
+    "li",
+  ]
+
+  for (const selector of optionSelectors) {
+    const items = page.locator(selector).filter({ hasText: value })
+    const count = await items.count()
+    if (count > 0) {
+      await items.first().click({ timeout: 5000 })
+      return
+    }
+  }
+
+  await page.keyboard.press("ArrowDown")
+  await page.keyboard.press("Enter")
+}
+
+async function readActiveTableData(page) {
+  await page.locator("table tbody tr td[class*='cell-']").first().waitFor({
+    state: "visible",
+    timeout: 15000,
+  })
+
+  return await page.evaluate(() => {
+    const table = document.querySelector("table")
+    if (!table) return null
+
+    const cells = Array.from(table.querySelectorAll("tbody tr td[class*='cell-']"))
+    if (cells.length < 24) return null
+
+    const hourMap = {}
+    cells.slice(0, 24).forEach((cell, idx) => {
+      hourMap[idx + 1] = cell.className || ""
+    })
+
+    const bodyText = document.body?.innerText || ""
+    const updateMatch = bodyText.match(
+      /Дата (?:та час останнього )?оновлення інформації[^:]*:\s*([^\n]+)/i
+    )
+
+    return {
+      hourMap,
+      updatedAt: updateMatch ? updateMatch[1].trim() : null,
+    }
+  })
+}
+
+function buildHourStates(hourMap) {
+  if (!hourMap) return null
+
+  const result = {}
+  let hasAnyKnownState = false
+
+  for (let h = 1; h <= 24; h++) {
+    const state = mapCellClassToPowerState(hourMap[h])
+    if (state) {
+      result[h] = state
+      hasAnyKnownState = true
+    }
+  }
+
+  return hasAnyKnownState ? result : null
+}
+
+const getShutdownsData = async ({ attempt = 0 } = {}) => {
+  console.log(
+    `🌀 Getting shutdowns data for address (${ADDRESS_CITY}, ${ADDRESS_STREET}, ${ADDRESS_HOUSE})...`
+  )
+
+  const browser = await chromium.launch({ headless: true })
+
+  try {
+    const page = await browser.newPage()
+    await page.goto(SHUTDOWNS_PAGE, {
+      waitUntil: "domcontentloaded",
+      timeout: 30000,
+    })
+
+    const cityInput = page
+      .locator("#city, input[name='city'], input[placeholder*='нас. пункт']")
+      .first()
+    await selectAutocompleteOption(page, cityInput, ADDRESS_CITY)
+
+    const streetInput = page
+      .locator("#street, input[name='street'], input[placeholder*='вулиц']")
+      .first()
+    await selectAutocompleteOption(page, streetInput, ADDRESS_STREET)
+
+    const houseInput = page
+      .locator(
+        "#house, #house_num, input[name*='house'], input[placeholder*='будин']"
+      )
+      .first()
+    await selectAutocompleteOption(page, houseInput, ADDRESS_HOUSE)
+
+    const todayTab = page
+      .locator("button, a, div, label")
+      .filter({ hasText: /на сьогодні/i })
+      .first()
+    const tomorrowTab = page
+      .locator("button, a, div, label")
+      .filter({ hasText: /на завтра/i })
+      .first()
+
+    let todayTimestamp = null
+    let todayStates = null
+    let updatedAt = null
+
+    if ((await todayTab.count()) > 0) {
+      const todayLabel = (await todayTab.innerText().catch(() => "")) || ""
+      todayTimestamp = parseDateFromTabText(todayLabel, new Date())
+      await todayTab.click().catch(() => {})
+      await page.waitForTimeout(400)
+    }
+
+    const todayTable = await readActiveTableData(page)
+    if (todayTable) {
+      if (!todayTimestamp) {
+        todayTimestamp = parseDateFromTabText("", new Date())
+      }
+      todayStates = buildHourStates(todayTable.hourMap)
+      updatedAt = todayTable.updatedAt
+    }
+
+    let tomorrowTimestamp = null
+    let tomorrowStates = null
+
+    if ((await tomorrowTab.count()) > 0 && todayTimestamp) {
+      const tomorrowLabel =
+        (await tomorrowTab.innerText().catch(() => "")) || ""
+      const hasDateInTomorrow = /\d{1,2}\.\d{1,2}\.\d{2,4}/.test(tomorrowLabel)
+      if (hasDateInTomorrow) {
+        tomorrowTimestamp = parseDateFromTabText(
+          tomorrowLabel,
+          new Date((todayTimestamp + 86400) * 1000)
+        )
+        await tomorrowTab.click().catch(() => {})
+        await page.waitForTimeout(500)
+        const tomorrowTable = await readActiveTableData(page).catch(() => null)
+        if (tomorrowTable) {
+          tomorrowStates = buildHourStates(tomorrowTable.hourMap)
+          if (!updatedAt && tomorrowTable.updatedAt) {
+            updatedAt = tomorrowTable.updatedAt
+          }
+        }
+      }
+    }
+
+    if (!todayTimestamp || (!todayStates && !tomorrowStates)) {
+      throw new Error("address schedule table not found or empty")
+    }
+
+    const dataByDay = {}
+    if (todayStates) {
+      dataByDay[todayTimestamp] = {
+        [ADDRESS_KEY]: todayStates,
+      }
+    }
+    if (tomorrowTimestamp && tomorrowStates) {
+      dataByDay[tomorrowTimestamp] = {
+        [ADDRESS_KEY]: tomorrowStates,
+      }
+    }
+
+    console.log("✅ Getting shutdowns data finished.")
+
+    return {
+      today: todayTimestamp,
+      data: dataByDay,
+      update: updatedAt || getCurrentTime(),
+    }
+  } catch (error) {
+    console.error(`❌ Getting shutdowns data failed: ${error.message}.`)
+  } finally {
+    await browser.close()
+  }
+
+  if (attempt < RETRIES_MAX_COUNT) {
+    console.log("🌀 Try getting shutdowns data again...")
+    await new Promise((resolve) => setTimeout(resolve, RETRIES_TIMEOUT))
+    return await getShutdownsData({ attempt: attempt + 1 })
+  }
+
+  throw Error(
+    `❌ Getting shutdowns data failed after ${RETRIES_MAX_COUNT} retries.`
+  )
+}
+
+function generateSchedule({ data }) {
+  if (!data) return null
+
+  console.log("🌀 Generating schedule...")
+
+  try {
+    const [schedule, setSchedule] = useSchedule([])
+
+    hours.forEach((hour) => {
+      const state = data[hour + 1]
+
+      switch (state) {
+        case PowerState.ON:
+          setSchedule(createPeriod({ hour, power: true }))
+          break
+
+        case PowerState.OFF:
+          setSchedule(createPeriod({ hour, power: false }))
+          break
+
+        case PowerState.HALF_ON:
+          setSchedule(createPeriod({ hour, endMin: 30, power: true }))
+          setSchedule(createPeriod({ hour, startMin: 30, power: false }))
+          break
+
+        case PowerState.HALF_OFF:
+          setSchedule(createPeriod({ hour, endMin: 30, power: false }))
+          setSchedule(createPeriod({ hour, startMin: 30, power: true }))
+          break
+      }
+    })
+
+    console.log("✅ Generating schedule finished.")
+
+    return schedule
+  } catch (error) {
+    throw Error(`❌ Generating schedule failed: ${error.message}.`)
+  }
+}
+
+function parseDayToDate(dayValue) {
+  if (!dayValue && dayValue !== 0) return null
+
+  if (typeof dayValue === "number") {
+    const ms = dayValue < 1e12 ? dayValue * 1000 : dayValue
+    const date = new Date(ms)
+    return Number.isNaN(date.getTime()) ? null : date
+  }
+
+  const str = String(dayValue).trim()
+
+  if (/^\d+$/.test(str)) {
+    const num = Number(str)
+    const ms = num < 1e12 ? num * 1000 : num
+    const date = new Date(ms)
+    return Number.isNaN(date.getTime()) ? null : date
+  }
+
+  const dmyMatch = str.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/)
+  if (dmyMatch) {
+    const [, dd, mm, yyyy] = dmyMatch
+    const date = new Date(Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd), 12))
+    return Number.isNaN(date.getTime()) ? null : date
+  }
+
+  const ymdMatch = str.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/)
+  if (ymdMatch) {
+    const [, yyyy, mm, dd] = ymdMatch
+    const date = new Date(Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd), 12))
+    return Number.isNaN(date.getTime()) ? null : date
+  }
+
+  const parsed = new Date(str)
+  return Number.isNaN(parsed.getTime()) ? null : parsed
+}
+
+function formatDayHeading({ title, dayValue }) {
+  const date = parseDayToDate(dayValue)
+  if (!date) return title
+
+  const timeZone = "Europe/Kyiv"
+  const parts = new Intl.DateTimeFormat("ru-RU", {
+    timeZone,
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    weekday: "long",
+  }).formatToParts(date)
+
+  const getPart = (type) => parts.find((p) => p.type === type)?.value || ""
+  const dd = getPart("day")
+  const mm = getPart("month")
+  const yyyy = getPart("year")
+  const weekdayRaw = getPart("weekday")
+  const weekday = weekdayRaw
+    ? weekdayRaw.charAt(0).toUpperCase() + weekdayRaw.slice(1)
+    : ""
+
+  if (!dd || !mm || !yyyy) return title
+
+  return weekday
+    ? `${title}, ${dd}.${mm}.${yyyy} (${weekday})`
+    : `${title}, ${dd}.${mm}.${yyyy}`
+}
+
+function parseTimeToMinutes(timeStr) {
+  const [hh, mm] = String(timeStr).split(":").map(Number)
+  return hh * 60 + mm
+}
+
+function getPeriodMinutes(begin, end) {
+  const start = parseTimeToMinutes(begin)
+  let finish = parseTimeToMinutes(end)
+  if (finish <= start) {
+    finish += 24 * 60
+  }
+  return Math.max(0, finish - start)
+}
+
+function formatHoursShort(minutes) {
+  const hours = minutes / 60
+  const formatted = Number.isInteger(hours)
+    ? String(hours)
+    : String(Number(hours.toFixed(1)))
+  return `${formatted} ч`
+}
+
+function formatTotalDuration(totalMinutes) {
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  if (minutes === 0) return `${hours} ч`
+  if (hours === 0) return `${minutes} мин`
+  return `${hours} ч ${minutes} мин`
+}
+
+function generateScheduleText({ title, dayValue, schedule }) {
+  if (!schedule) return null
+
+  const heading = formatDayHeading({ title, dayValue })
+  const offPeriods = schedule.filter(({ power }) => !power)
+  const isShutdownsExists = offPeriods.length > 0
+
+  isShutdownsExists
+    ? console.log(`Power shutdowns detected: ${heading}.`)
+    : console.log(`No power shutdowns: ${heading}.`)
+
+  if (!isShutdownsExists) {
+    const periods = schedule.map(
+      ({ begin, end }) => `<code>${begin} — ${end}</code>`
+    )
+    return [`<b>${heading}:</b>`, ...periods].join("\n")
+  }
+
+  let totalOffMinutes = 0
+
+  const periods = offPeriods.map(({ begin, end }) => {
+    const durationMin = getPeriodMinutes(begin, end)
+    totalOffMinutes += durationMin
+    const approxHours = formatHoursShort(durationMin)
+    return `<code>${begin} — ${end}</code> (~${approxHours})`
+  })
+
+  return [
+    `<b>${heading}:</b>`,
+    ...periods,
+    `Всего без света: ${formatTotalDuration(totalOffMinutes)}`,
+  ].join("\n")
+}
+
+function generateMessage({ sections, updatedAt }) {
+  console.log("🌀 Generating message...")
+
+  const body = sections.filter(Boolean).join("\n\n")
+
+  const footer = [
+    `📢 <i>${updatedAt}</i>`,
+    `🤖 <i>${getCurrentTime()}</i>`,
+  ].join("\n")
+
+  return { body, footer }
+}
+
+async function sendNotification({ body, footer, attempt = 0 }) {
+  if (!TELEGRAM_BOT_TOKEN) throw Error("❌ Missing telegram bot token.")
+  if (!TELEGRAM_CHAT_ID) throw Error("❌ Missing telegram chat id.")
+
+  const chatIds = String(TELEGRAM_CHAT_ID)
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean)
+
+  if (!chatIds.length) throw Error("❌ Missing telegram chat id.")
+
+  console.log("🌀 Sending notification...")
+
+  const text = [body, footer].join("\n\n")
+  const lastState = loadLastMessage()
+  const isMapState =
+    lastState &&
+    typeof lastState === "object" &&
+    !Array.isArray(lastState) &&
+    lastState.chats &&
+    typeof lastState.chats === "object"
+
+  const nextState = {
+    body,
+    chats: isMapState ? { ...lastState.chats } : {},
+  }
+
+  if (!isMapState && lastState?.message_id && chatIds[0]) {
+    nextState.chats[chatIds[0]] = {
+      message_id: lastState.message_id,
+      body: lastState.body,
+    }
+  }
+
+  try {
+    let anySentOrUpdated = false
+
+    for (const chatId of chatIds) {
+      const prevChat = nextState.chats[chatId] || {}
+      const isBodyChanged = prevChat.body !== body
+      const isEdit = Boolean(prevChat.message_id) && !isBodyChanged
+      const isReply = Boolean(prevChat.message_id) && isBodyChanged
+
+      const response = await fetch(
+        `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/${
+          isEdit ? "editMessageText" : "sendMessage"
+        }`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text,
+            parse_mode: "HTML",
+            disable_notification: checkIsNight(),
+            message_id: isEdit ? prevChat.message_id : undefined,
+            reply_parameters: isReply
+              ? {
+                  message_id: prevChat.message_id,
+                  allow_sending_without_reply: true,
+                }
+              : undefined,
+          }),
+        }
+      )
+
+      const data = await response.json()
+
+      if (data.description?.includes("not modified")) {
+        console.log(`🟡 Notification not changed (${chatId}).`)
+        continue
+      }
+
+      if (!data.ok) {
+        delete nextState.chats[chatId]
+        throw Error(`[${chatId}] ${data.description}`)
+      }
+
+      nextState.chats[chatId] = {
+        message_id: data.result.message_id,
+        body,
+      }
+      anySentOrUpdated = true
+      console.log(`🟢 Notification sent (${chatId}).`)
+    }
+
+    if (anySentOrUpdated) {
+      saveLastMessage(nextState)
+    }
+  } catch (error) {
+    console.error(`❌ Sending notification failed: ${error.message}.`)
+
+    if (attempt < RETRIES_MAX_COUNT) {
+      console.log("🌀 Try sending notification again...")
+      await new Promise((resolve) => setTimeout(resolve, RETRIES_TIMEOUT))
+      return await sendNotification({
+        body,
+        footer,
+        attempt: attempt + 1,
+      })
+    }
+
+    throw Error(
+      `❌ Sending notification failed after ${RETRIES_MAX_COUNT} retries.`
+    )
+  }
+}
+
+async function run() {
+  const data = await getShutdownsData()
+
+  const { today } = data
+  const tomorrow = getNextDay({ data, day: today })
+
+  const todayData = data.data?.[today]?.[ADDRESS_KEY]
+  const tomorrowData = data.data?.[tomorrow]?.[ADDRESS_KEY]
+
+  const todaySchedule = generateSchedule({ data: todayData })
+  const tomorrowSchedule = generateSchedule({ data: tomorrowData })
+
+  if (!todaySchedule && !tomorrowSchedule) {
+    console.log("🔋 No schedule.")
+    return
+  }
+
+  const todayText = generateScheduleText({
+    title: DayTitle.TODAY,
+    dayValue: today,
+    schedule: todaySchedule,
+  })
+  const tomorrowText = generateScheduleText({
+    title: DayTitle.TOMORROW,
+    dayValue: tomorrow,
+    schedule: tomorrowSchedule,
+  })
+
+  const message = generateMessage({
+    sections: [todayText, tomorrowText],
+    updatedAt: data.update,
+  })
+
+  await sendNotification(message)
+}
+
+run().catch((error) => {
+  console.error(error.message)
+  process.exitCode = 1
 })
-
-export const DayTitle = Object.freeze({
-  TODAY: "Графік відключень на сьогодні",
-  TOMORROW: "Графік відключень на завтра",
-})
-
-export const hours = Array.from({ length: 24 }).map((_, i) => i)
-
-export const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN
-export const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID
-
-export const LAST_MESSAGE_FILE = path.resolve(
-  "artifacts",
-  process.env.TARGET ?? "",
-  "last-message.json"
-)
-
-export const RETRIES_MAX_COUNT = 5
-export const RETRIES_TIMEOUT = 5000
