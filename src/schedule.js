@@ -64,8 +64,53 @@ function parseDateFromTabText(text = "", fallbackDate = new Date()) {
   return Math.floor(utcMidday.getTime() / 1000)
 }
 
+async function dismissAttentionModal(page) {
+  const openModal = page.locator("#modal-attention.is-open, .micromodal-slide.is-open").first()
+  if ((await openModal.count()) === 0) return
+
+  const closeButtons = openModal.locator(
+    "button, [data-micromodal-close]:not(.modal__overlay), .modal__close, .btn"
+  )
+  if ((await closeButtons.count()) > 0) {
+    for (let i = 0; i < (await closeButtons.count()); i++) {
+      const btn = closeButtons.nth(i)
+      const txt = ((await btn.innerText().catch(() => "")) || "").trim().toLowerCase()
+      if (
+        txt.includes("зрозум") ||
+        txt.includes("прийм") ||
+        txt.includes("ок") ||
+        txt.includes("закр") ||
+        txt === "×" ||
+        txt === "x" ||
+        i === 0
+      ) {
+        await btn.click({ force: true, timeout: 2000 }).catch(() => {})
+        await page.waitForTimeout(200)
+        if ((await openModal.count()) === 0) return
+      }
+    }
+  }
+
+  await page.keyboard.press("Escape").catch(() => {})
+  await page.waitForTimeout(200)
+
+  if ((await openModal.count()) > 0) {
+    await page.evaluate(() => {
+      document
+        .querySelectorAll("#modal-attention.is-open, .micromodal-slide.is-open")
+        .forEach((el) => {
+          el.classList.remove("is-open")
+          el.setAttribute("aria-hidden", "true")
+          el.style.display = "none"
+        })
+    })
+  }
+}
+
 async function selectAutocompleteOption(page, inputLocator, value) {
+  await dismissAttentionModal(page)
   await inputLocator.waitFor({ state: "visible", timeout: 15000 })
+  await dismissAttentionModal(page)
   await inputLocator.click()
   await inputLocator.fill("")
   await inputLocator.type(value, { delay: 60 })
@@ -152,6 +197,10 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
       timeout: 30000,
     })
 
+    await dismissAttentionModal(page)
+    await page.waitForTimeout(400)
+    await dismissAttentionModal(page)
+
     const cityInput = page
       .locator("#city, input[name='city'], input[placeholder*='нас. пункт']")
       .first()
@@ -168,6 +217,8 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
       )
       .first()
     await selectAutocompleteOption(page, houseInput, ADDRESS_HOUSE)
+
+    await dismissAttentionModal(page)
 
     const todayTab = page
       .locator("button, a, div, label")
@@ -210,6 +261,7 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
           tomorrowLabel,
           new Date((todayTimestamp + 86400) * 1000)
         )
+        await dismissAttentionModal(page)
         await tomorrowTab.click().catch(() => {})
         await page.waitForTimeout(500)
         const tomorrowTable = await readActiveTableData(page).catch(() => null)
