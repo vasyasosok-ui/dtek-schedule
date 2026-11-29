@@ -7,15 +7,15 @@ import {
   getNextDay,
   loadLastMessage,
   saveLastMessage,
-  deleteLastMessage,
   useSchedule,
 } from "./helpers.js"
 import {
+  ADDRESS_CITY,
+  ADDRESS_HOUSE,
+  ADDRESS_STREET,
   DayTitle,
-  GROUP,
   hours,
   PowerState,
-  SHUTDOWNS_DATA_MATCHER,
   SHUTDOWNS_PAGE,
   TELEGRAM_BOT_TOKEN,
   TELEGRAM_CHAT_ID,
@@ -23,27 +23,228 @@ import {
   RETRIES_MAX_COUNT,
 } from "./constants.js"
 
+const ADDRESS_KEY = "ADDRESS"
+
+function mapCellClassToPowerState(className = "") {
+  const classes = String(className)
+    .split(/\s+/)
+    .map((c) => c.trim())
+    .filter(Boolean)
+
+  if (classes.includes("cell-scheduled")) return PowerState.OFF
+  if (classes.includes("cell-first-half")) return PowerState.HALF_OFF
+  if (classes.includes("cell-second-half")) return PowerState.HALF_ON
+  if (classes.includes("cell-non-scheduled")) return PowerState.ON
+
+  return null
+}
+
+function parseDateFromTabText(text = "", fallbackDate = new Date()) {
+  const match = String(text).match(/(\d{1,2})\.(\d{1,2})\.(\d{2,4})/)
+  if (!match) {
+    const utcMidday = new Date(
+      Date.UTC(
+        fallbackDate.getUTCFullYear(),
+        fallbackDate.getUTCMonth(),
+        fallbackDate.getUTCDate(),
+        12,
+        0,
+        0
+      )
+    )
+    return Math.floor(utcMidday.getTime() / 1000)
+  }
+
+  const day = Number(match[1])
+  const month = Number(match[2]) - 1
+  let year = Number(match[3])
+  if (year < 100) year += 2000
+
+  const utcMidday = new Date(Date.UTC(year, month, day, 12, 0, 0))
+  return Math.floor(utcMidday.getTime() / 1000)
+}
+
+async function selectAutocompleteOption(page, inputLocator, value) {
+  await inputLocator.waitFor({ state: "visible", timeout: 15000 })
+  await inputLocator.click()
+  await inputLocator.fill("")
+  await inputLocator.type(value, { delay: 60 })
+
+  const optionSelectors = [
+    ".autocomplete-items div",
+    ".autocomplete-suggestion",
+    ".ui-menu-item",
+    "[role='option']",
+    "li",
+  ]
+
+  for (const selector of optionSelectors) {
+    const items = page.locator(selector).filter({ hasText: value })
+    const count = await items.count()
+    if (count > 0) {
+      await items.first().click({ timeout: 5000 })
+      return
+    }
+  }
+
+  await page.keyboard.press("ArrowDown")
+  await page.keyboard.press("Enter")
+}
+
+async function readActiveTableData(page) {
+  await page.locator("table tbody tr td[class*='cell-']").first().waitFor({
+    state: "visible",
+    timeout: 15000,
+  })
+
+  return await page.evaluate(() => {
+    const table = document.querySelector("table")
+    if (!table) return null
+
+    const cells = Array.from(table.querySelectorAll("tbody tr td[class*='cell-']"))
+    if (cells.length < 24) return null
+
+    const hourMap = {}
+    cells.slice(0, 24).forEach((cell, idx) => {
+      hourMap[idx + 1] = cell.className || ""
+    })
+
+    const bodyText = document.body?.innerText || ""
+    const updateMatch = bodyText.match(
+      /Дата (?:та час останнього )?оновлення інформації[^:]*:\s*([^\n]+)/i
+    )
+
+    return {
+      hourMap,
+      updatedAt: updateMatch ? updateMatch[1].trim() : null,
+    }
+  })
+}
+
+function buildHourStates(hourMap) {
+  if (!hourMap) return null
+
+  const result = {}
+  let hasAnyKnownState = false
+
+  for (let h = 1; h <= 24; h++) {
+    const state = mapCellClassToPowerState(hourMap[h])
+    if (state) {
+      result[h] = state
+      hasAnyKnownState = true
+    }
+  }
+
+  return hasAnyKnownState ? result : null
+}
+
 const getShutdownsData = async ({ attempt = 0 } = {}) => {
-  console.log("🌀 Getting shutdowns data...")
+  console.log(
+    `🌀 Getting shutdowns data for address (${ADDRESS_CITY}, ${ADDRESS_STREET}, ${ADDRESS_HOUSE})...`
+  )
 
   const browser = await chromium.launch({ headless: true })
 
   try {
-    const browserPage = await browser.newPage()
-    await browserPage.goto(SHUTDOWNS_PAGE, {
-      waitUntil: "load",
+    const page = await browser.newPage()
+    await page.goto(SHUTDOWNS_PAGE, {
+      waitUntil: "domcontentloaded",
+      timeout: 30000,
     })
 
-    const html = await browserPage.content()
-    const match = html.match(SHUTDOWNS_DATA_MATCHER)
+    const cityInput = page
+      .locator("#city, input[name='city'], input[placeholder*='нас. пункт']")
+      .first()
+    await selectAutocompleteOption(page, cityInput, ADDRESS_CITY)
 
-    if (!match) {
-      throw new Error("not found")
+    const streetInput = page
+      .locator("#street, input[name='street'], input[placeholder*='вулиц']")
+      .first()
+    await selectAutocompleteOption(page, streetInput, ADDRESS_STREET)
+
+    const houseInput = page
+      .locator(
+        "#house, #house_num, input[name*='house'], input[placeholder*='будин']"
+      )
+      .first()
+    await selectAutocompleteOption(page, houseInput, ADDRESS_HOUSE)
+
+    const todayTab = page
+      .locator("button, a, div, label")
+      .filter({ hasText: /на сьогодні/i })
+      .first()
+    const tomorrowTab = page
+      .locator("button, a, div, label")
+      .filter({ hasText: /на завтра/i })
+      .first()
+
+    let todayTimestamp = null
+    let todayStates = null
+    let updatedAt = null
+
+    if ((await todayTab.count()) > 0) {
+      const todayLabel = (await todayTab.innerText().catch(() => "")) || ""
+      todayTimestamp = parseDateFromTabText(todayLabel, new Date())
+      await todayTab.click().catch(() => {})
+      await page.waitForTimeout(400)
     }
 
-    const data = JSON.parse(match[1])
+    const todayTable = await readActiveTableData(page)
+    if (todayTable) {
+      if (!todayTimestamp) {
+        todayTimestamp = parseDateFromTabText("", new Date())
+      }
+      todayStates = buildHourStates(todayTable.hourMap)
+      updatedAt = todayTable.updatedAt
+    }
+
+    let tomorrowTimestamp = null
+    let tomorrowStates = null
+
+    if ((await tomorrowTab.count()) > 0 && todayTimestamp) {
+      const tomorrowLabel =
+        (await tomorrowTab.innerText().catch(() => "")) || ""
+      const hasDateInTomorrow = /\d{1,2}\.\d{1,2}\.\d{2,4}/.test(tomorrowLabel)
+      if (hasDateInTomorrow) {
+        tomorrowTimestamp = parseDateFromTabText(
+          tomorrowLabel,
+          new Date((todayTimestamp + 86400) * 1000)
+        )
+        await tomorrowTab.click().catch(() => {})
+        await page.waitForTimeout(500)
+        const tomorrowTable = await readActiveTableData(page).catch(() => null)
+        if (tomorrowTable) {
+          tomorrowStates = buildHourStates(tomorrowTable.hourMap)
+          if (!updatedAt && tomorrowTable.updatedAt) {
+            updatedAt = tomorrowTable.updatedAt
+          }
+        }
+      }
+    }
+
+    if (!todayTimestamp || (!todayStates && !tomorrowStates)) {
+      throw new Error("address schedule table not found or empty")
+    }
+
+    const dataByDay = {}
+    if (todayStates) {
+      dataByDay[todayTimestamp] = {
+        [ADDRESS_KEY]: todayStates,
+      }
+    }
+    if (tomorrowTimestamp && tomorrowStates) {
+      dataByDay[tomorrowTimestamp] = {
+        [ADDRESS_KEY]: tomorrowStates,
+      }
+    }
+
     console.log("✅ Getting shutdowns data finished.")
-    return data
+
+    return {
+      today: todayTimestamp,
+      data: dataByDay,
+      update: updatedAt || getCurrentTime(),
+    }
   } catch (error) {
     console.error(`❌ Getting shutdowns data failed: ${error.message}.`)
   } finally {
@@ -357,20 +558,11 @@ async function run() {
   const { today } = data
   const tomorrow = getNextDay({ data, day: today })
 
-  const todayData = data.data?.[today]?.[GROUP]
-  const tomorrowData = data.data?.[tomorrow]?.[GROUP]
+  const todayData = data.data?.[today]?.[ADDRESS_KEY]
+  const tomorrowData = data.data?.[tomorrow]?.[ADDRESS_KEY]
 
   const todaySchedule = generateSchedule({ data: todayData })
   const tomorrowSchedule = generateSchedule({ data: tomorrowData })
-
-  console.log("Debug GPV6.2:", {
-    today,
-    tomorrow,
-    group: GROUP,
-    todayData: data.data?.[today]?.[GROUP],
-    tomorrowData: data.data?.[tomorrow]?.[GROUP],
-    dataKeys: Object.keys(data || {}),
-  })
 
   if (!todaySchedule && !tomorrowSchedule) {
     console.log("🔋 No schedule.")
