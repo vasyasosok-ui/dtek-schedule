@@ -197,12 +197,12 @@ async function readEmergencyShutdownNotice(page) {
       .filter(Boolean)
 
     const reasonMatch = rawText.match(/Причина:\s*([^\n]+)/i)
-    const startMatch = rawText.match(/Час початку\s*[–—-]\s*([^\n]+)/i)
+    const startMatch = rawText.match(/Час початку\s*(?:–|—|-|:)\s*([^\n]+)/i)
     const restoreMatch = rawText.match(
-      /Орієнтовний час відновлення електроенергії\s*[–—-]\s*([^\n]+)/i
+      /Орієнтовний час відновлення електроенергії\s*(?:–|—|-|:)\s*([^\n]+)/i
     )
     const updateMatch = rawText.match(
-      /Дата оновлення інформації\s*[–—-:]\s*([^\n]+)/i
+      /Дата оновлення інформації\s*(?:–|—|-|:)\s*([^\n]+)/i
     )
 
     const reason = reasonMatch
