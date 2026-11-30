@@ -65,7 +65,9 @@ function parseDateFromTabText(text = "", fallbackDate = new Date()) {
 }
 
 async function dismissAttentionModal(page) {
-  const openModal = page.locator("#modal-attention.is-open, .micromodal-slide.is-open").first()
+  const openModal = page
+    .locator("#modal-attention.is-open, .micromodal-slide.is-open")
+    .first()
   if ((await openModal.count()) === 0) return
 
   const closeButtons = openModal.locator(
@@ -74,7 +76,9 @@ async function dismissAttentionModal(page) {
   if ((await closeButtons.count()) > 0) {
     for (let i = 0; i < (await closeButtons.count()); i++) {
       const btn = closeButtons.nth(i)
-      const txt = ((await btn.innerText().catch(() => "")) || "").trim().toLowerCase()
+      const txt = ((await btn.innerText().catch(() => "")) || "")
+        .trim()
+        .toLowerCase()
       if (
         txt.includes("зрозум") ||
         txt.includes("прийм") ||
@@ -139,7 +143,7 @@ async function selectAutocompleteOption(page, inputLocator, value) {
 async function readActiveTableData(page) {
   await page.locator("table tbody tr td[class*='cell-']").first().waitFor({
     state: "visible",
-    timeout: 15000,
+    timeout: 4000,
   })
 
   return await page.evaluate(() => {
@@ -161,6 +165,55 @@ async function readActiveTableData(page) {
 
     return {
       hourMap,
+      updatedAt: updateMatch ? updateMatch[1].trim() : null,
+    }
+  })
+}
+
+async function readEmergencyShutdownNotice(page) {
+  await page.waitForTimeout(1500)
+
+  return await page.evaluate(() => {
+    const candidates = Array.from(
+      document.querySelectorAll("div, section, article, p")
+    )
+
+    const matchedEl = candidates.find((el) => {
+      const text = (el.innerText || "").trim()
+      if (!text || text.length > 1500) return false
+      return (
+        /Екстрені відключення/i.test(text) ||
+        /Аварійне без застосування графіку погодинних відключень/i.test(text) ||
+        /Графіки стабілізаційних відключень не діють/i.test(text)
+      )
+    })
+
+    if (!matchedEl) return null
+
+    const rawText = (matchedEl.innerText || "").trim()
+    const lines = rawText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+
+    const reasonMatch = rawText.match(/Причина:\s*([^\n]+)/i)
+    const startMatch = rawText.match(/Час початку\s*[–—-]\s*([^\n]+)/i)
+    const restoreMatch = rawText.match(
+      /Орієнтовний час відновлення електроенергії\s*[–—-]\s*([^\n]+)/i
+    )
+    const updateMatch = rawText.match(
+      /Дата оновлення інформації\s*[–—-:]\s*([^\n]+)/i
+    )
+
+    const reason = reasonMatch
+      ? reasonMatch[1].trim()
+      : lines.find((l) => /Екстрені відключення|Аварійне/i.test(l)) ||
+        "Екстрені відключення (Аварійне без застосування графіку погодинних відключень)"
+
+    return {
+      reason,
+      startTime: startMatch ? startMatch[1].trim() : null,
+      restoreTime: restoreMatch ? restoreMatch[1].trim() : null,
       updatedAt: updateMatch ? updateMatch[1].trim() : null,
     }
   })
@@ -240,13 +293,32 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
       await page.waitForTimeout(400)
     }
 
-    const todayTable = await readActiveTableData(page)
+    const todayTable = await readActiveTableData(page).catch(() => null)
     if (todayTable) {
       if (!todayTimestamp) {
         todayTimestamp = parseDateFromTabText("", new Date())
       }
       todayStates = buildHourStates(todayTable.hourMap)
       updatedAt = todayTable.updatedAt
+    }
+
+    if (!todayStates) {
+      const emergencyNotice = await readEmergencyShutdownNotice(page)
+      if (emergencyNotice) {
+        console.log("✅ Emergency shutdown notice detected.")
+        return {
+          emergency: emergencyNotice,
+          update: emergencyNotice.updatedAt || getCurrentTime(),
+        }
+      }
+
+      console.log("🔋 No scheduled table and no emergency notice found.")
+      return {
+        today: null,
+        data: {},
+        emergency: null,
+        update: getCurrentTime(),
+      }
     }
 
     let tomorrowTimestamp = null
@@ -274,10 +346,6 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
       }
     }
 
-    if (!todayTimestamp || (!todayStates && !tomorrowStates)) {
-      throw new Error("address schedule table not found or empty")
-    }
-
     const dataByDay = {}
     if (todayStates) {
       dataByDay[todayTimestamp] = {
@@ -295,6 +363,7 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
     return {
       today: todayTimestamp,
       data: dataByDay,
+      emergency: null,
       update: updatedAt || getCurrentTime(),
     }
   } catch (error) {
@@ -483,6 +552,19 @@ function generateScheduleText({ title, dayValue, schedule }) {
   ].join("\n")
 }
 
+function generateEmergencyText(emergency) {
+  if (!emergency) return null
+
+  const lines = [`<b>${emergency.reason}</b>`]
+  if (emergency.startTime) {
+    lines.push(`Начало: <code>${emergency.startTime}</code>`)
+  }
+  if (emergency.restoreTime) {
+    lines.push(`Ориентировочно до: <code>${emergency.restoreTime}</code>`)
+  }
+  return lines.join("\n")
+}
+
 function generateMessage({ sections, updatedAt }) {
   console.log("🌀 Generating message...")
 
@@ -606,6 +688,16 @@ async function sendNotification({ body, footer, attempt = 0 }) {
 
 async function run() {
   const data = await getShutdownsData()
+
+  if (data.emergency) {
+    const emergencyText = generateEmergencyText(data.emergency)
+    const message = generateMessage({
+      sections: [emergencyText],
+      updatedAt: data.update,
+    })
+    await sendNotification(message)
+    return
+  }
 
   const { today } = data
   const tomorrow = getNextDay({ data, day: today })
