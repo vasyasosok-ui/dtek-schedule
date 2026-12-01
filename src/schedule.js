@@ -13,7 +13,6 @@ import {
   ADDRESS_CITY,
   ADDRESS_HOUSE,
   ADDRESS_STREET,
-  DayTitle,
   hours,
   PowerState,
   SHUTDOWNS_PAGE,
@@ -24,6 +23,12 @@ import {
 } from "./constants.js"
 
 const ADDRESS_KEY = "ADDRESS"
+const TIME_ZONE = "Europe/Kyiv"
+
+const DayTitleRu = Object.freeze({
+  TODAY: "График отключений на сегодня",
+  TOMORROW: "График отключений на завтра",
+})
 
 function mapCellClassToPowerState(className = "") {
   const classes = String(className)
@@ -62,6 +67,25 @@ function parseDateFromTabText(text = "", fallbackDate = new Date()) {
 
   const utcMidday = new Date(Date.UTC(year, month, day, 12, 0, 0))
   return Math.floor(utcMidday.getTime() / 1000)
+}
+
+function extractUpdateDateTime(text = "") {
+  const cleanText = String(text).replace(/\u00a0/g, " ")
+
+  const timeFirstMatch = cleanText.match(
+    /(\d{1,2}:\d{2}\s+\d{1,2}[./-]\d{1,2}[./-]\d{2,4})/
+  )
+  if (timeFirstMatch) return timeFirstMatch[1].trim()
+
+  const dateFirstMatch = cleanText.match(
+    /(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}(?:\s+\d{1,2}:\d{2})?)/
+  )
+  if (dateFirstMatch) return dateFirstMatch[1].trim()
+
+  const labelMatch = cleanText.match(
+    /Дата (?:та час останнього )?оновлення інформації\s*(?:–|—|-|:)?\s*([^\n]+)/i
+  )
+  return labelMatch ? labelMatch[1].trim() : null
 }
 
 async function dismissAttentionModal(page) {
@@ -160,14 +184,25 @@ async function readActiveTableData(page) {
 
     const bodyText = document.body?.innerText || ""
     const updateMatch = bodyText.match(
-      /Дата (?:та час останнього )?оновлення інформації[^:]*:\s*([^\n]+)/i
+      /Дата (?:та час останнього )?оновлення інформації\s*(?:–|—|-|:)?\s*([^\n]+)/i
     )
 
     return {
       hourMap,
-      updatedAt: updateMatch ? updateMatch[1].trim() : null,
+      updatedAtRaw: updateMatch ? updateMatch[1].trim() : bodyText,
     }
   })
+}
+
+function translateEmergencyReason(reasonRaw = "") {
+  const clean = String(reasonRaw).trim()
+  if (/Екстрені відключення/i.test(clean)) {
+    return "Экстренные отключения (аварийные, без применения графика почасовых отключений)"
+  }
+  if (/Аварійне/i.test(clean)) {
+    return "Аварийное отключение без применения графика почасовых отключений"
+  }
+  return clean || "Экстренные отключения"
 }
 
 async function readEmergencyShutdownNotice(page) {
@@ -208,13 +243,18 @@ async function readEmergencyShutdownNotice(page) {
     const reason = reasonMatch
       ? reasonMatch[1].trim()
       : lines.find((l) => /Екстрені відключення|Аварійне/i.test(l)) ||
-        "Екстрені відключення (Аварійне без застосування графіку погодинних відключень)"
+        "Екстрені відключення"
+
+    const restoreRaw = restoreMatch ? restoreMatch[1].trim() : null
+    const restoreTime = restoreRaw
+      ? restoreRaw.replace(/^до\s+/i, "").trim()
+      : null
 
     return {
-      reason,
+      reasonRaw: reason,
       startTime: startMatch ? startMatch[1].trim() : null,
-      restoreTime: restoreMatch ? restoreMatch[1].trim() : null,
-      updatedAt: updateMatch ? updateMatch[1].trim() : null,
+      restoreTime,
+      updatedAtRaw: updateMatch ? updateMatch[1].trim() : rawText,
     }
   })
 }
@@ -299,7 +339,7 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
         todayTimestamp = parseDateFromTabText("", new Date())
       }
       todayStates = buildHourStates(todayTable.hourMap)
-      updatedAt = todayTable.updatedAt
+      updatedAt = extractUpdateDateTime(todayTable.updatedAtRaw)
     }
 
     if (!todayStates) {
@@ -307,8 +347,14 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
       if (emergencyNotice) {
         console.log("✅ Emergency shutdown notice detected.")
         return {
-          emergency: emergencyNotice,
-          update: emergencyNotice.updatedAt || getCurrentTime(),
+          emergency: {
+            reason: translateEmergencyReason(emergencyNotice.reasonRaw),
+            startTime: emergencyNotice.startTime,
+            restoreTime: emergencyNotice.restoreTime,
+          },
+          update:
+            extractUpdateDateTime(emergencyNotice.updatedAtRaw) ||
+            getCurrentTime(),
         }
       }
 
@@ -339,8 +385,8 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
         const tomorrowTable = await readActiveTableData(page).catch(() => null)
         if (tomorrowTable) {
           tomorrowStates = buildHourStates(tomorrowTable.hourMap)
-          if (!updatedAt && tomorrowTable.updatedAt) {
-            updatedAt = tomorrowTable.updatedAt
+          if (!updatedAt && tomorrowTable.updatedAtRaw) {
+            updatedAt = extractUpdateDateTime(tomorrowTable.updatedAtRaw)
           }
         }
       }
@@ -463,9 +509,8 @@ function formatDayHeading({ title, dayValue }) {
   const date = parseDayToDate(dayValue)
   if (!date) return title
 
-  const timeZone = "Europe/Kyiv"
   const parts = new Intl.DateTimeFormat("ru-RU", {
-    timeZone,
+    timeZone: TIME_ZONE,
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
@@ -511,11 +556,79 @@ function formatHoursShort(minutes) {
 }
 
 function formatTotalDuration(totalMinutes) {
-  const hours = Math.floor(totalMinutes / 60)
-  const minutes = totalMinutes % 60
+  const clamped = Math.max(0, Math.round(totalMinutes))
+  const hours = Math.floor(clamped / 60)
+  const minutes = clamped % 60
   if (minutes === 0) return `${hours} ч`
   if (hours === 0) return `${minutes} мин`
   return `${hours} ч ${minutes} мин`
+}
+
+function getKyivNowContext() {
+  const now = new Date()
+  const parts = new Intl.DateTimeFormat("ru-RU", {
+    timeZone: TIME_ZONE,
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(now)
+
+  const getPart = (type) => parts.find((p) => p.type === type)?.value || "0"
+  const day = Number(getPart("day"))
+  const month = Number(getPart("month"))
+  const year = Number(getPart("year"))
+  const hour = Number(getPart("hour"))
+  const minute = Number(getPart("minute"))
+
+  return {
+    dayKey: `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`,
+    minutesFromMidnight: hour * 60 + minute,
+  }
+}
+
+function getDateDayKey(dayValue) {
+  const date = parseDayToDate(dayValue)
+  if (!date) return null
+  const parts = new Intl.DateTimeFormat("ru-RU", {
+    timeZone: TIME_ZONE,
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).formatToParts(date)
+
+  const getPart = (type) => parts.find((p) => p.type === type)?.value || ""
+  return `${getPart("year")}-${getPart("month")}-${getPart("day")}`
+}
+
+function buildCurrentStatusLine(schedule, dayValue) {
+  if (!Array.isArray(schedule) || schedule.length === 0) return null
+
+  const now = getKyivNowContext()
+  if (getDateDayKey(dayValue) !== now.dayKey) return null
+
+  const currentSlot = schedule.find((slot) => {
+    const start = parseTimeToMinutes(slot.begin)
+    let end = parseTimeToMinutes(slot.end)
+    if (end <= start) end += 24 * 60
+    return now.minutesFromMidnight >= start && now.minutesFromMidnight < end
+  })
+
+  if (!currentSlot) return null
+
+  const slotStart = parseTimeToMinutes(currentSlot.begin)
+  let slotEnd = parseTimeToMinutes(currentSlot.end)
+  if (slotEnd <= slotStart) slotEnd += 24 * 60
+
+  const remainingToChange = Math.max(0, slotEnd - now.minutesFromMidnight)
+
+  if (currentSlot.power) {
+    return `Сейчас: <b>свет есть</b> (до отключения: ~${formatTotalDuration(remainingToChange)})`
+  }
+
+  return `Сейчас: <b>отключение</b> (до включения: ~${formatTotalDuration(remainingToChange)})`
 }
 
 function generateScheduleText({ title, dayValue, schedule }) {
@@ -529,11 +642,14 @@ function generateScheduleText({ title, dayValue, schedule }) {
     ? console.log(`Power shutdowns detected: ${heading}.`)
     : console.log(`No power shutdowns: ${heading}.`)
 
+  const statusLine = buildCurrentStatusLine(schedule, dayValue)
+
   if (!isShutdownsExists) {
-    const periods = schedule.map(
-      ({ begin, end }) => `<code>${begin} — ${end}</code>`
-    )
-    return [`<b>${heading}:</b>`, ...periods].join("\n")
+    const lines = [`<b>${heading}:</b>`]
+    if (statusLine) lines.push(statusLine)
+    lines.push("Отключений по графику нет — свет в течение суток.")
+    lines.push("Всего со светом: 24 ч")
+    return lines.join("\n")
   }
 
   let totalOffMinutes = 0
@@ -545,11 +661,15 @@ function generateScheduleText({ title, dayValue, schedule }) {
     return `<code>${begin} — ${end}</code> (~${approxHours})`
   })
 
-  return [
-    `<b>${heading}:</b>`,
-    ...periods,
-    `Всего без света: ${formatTotalDuration(totalOffMinutes)}`,
-  ].join("\n")
+  const totalOnMinutes = Math.max(0, 24 * 60 - totalOffMinutes)
+
+  const lines = [`<b>${heading}:</b>`]
+  if (statusLine) lines.push(statusLine)
+  lines.push(...periods)
+  lines.push(`Всего без света: ${formatTotalDuration(totalOffMinutes)}`)
+  lines.push(`Всего со светом: ${formatTotalDuration(totalOnMinutes)}`)
+
+  return lines.join("\n")
 }
 
 function generateEmergencyText(emergency) {
@@ -568,11 +688,12 @@ function generateEmergencyText(emergency) {
 function generateMessage({ sections, updatedAt }) {
   console.log("🌀 Generating message...")
 
-  const body = sections.filter(Boolean).join("\n\n")
+  const addressLine = `📍 <i>${ADDRESS_CITY}, ${ADDRESS_STREET}, ${ADDRESS_HOUSE}</i>`
+  const body = [addressLine, ...sections.filter(Boolean)].join("\n\n")
 
   const footer = [
-    `📢 <i>${updatedAt}</i>`,
-    `🤖 <i>${getCurrentTime()}</i>`,
+    `📢 <i>Данные сайта: ${updatedAt}</i>`,
+    `🤖 <i>Обновлено ботом: ${getCurrentTime()}</i>`,
   ].join("\n")
 
   return { body, footer }
@@ -648,6 +769,11 @@ async function sendNotification({ body, footer, attempt = 0 }) {
 
       if (data.description?.includes("not modified")) {
         console.log(`🟡 Notification not changed (${chatId}).`)
+        nextState.chats[chatId] = {
+          message_id: prevChat.message_id,
+          body,
+        }
+        anySentOrUpdated = true
         continue
       }
 
@@ -714,12 +840,12 @@ async function run() {
   }
 
   const todayText = generateScheduleText({
-    title: DayTitle.TODAY,
+    title: DayTitleRu.TODAY,
     dayValue: today,
     schedule: todaySchedule,
   })
   const tomorrowText = generateScheduleText({
-    title: DayTitle.TOMORROW,
+    title: DayTitleRu.TOMORROW,
     dayValue: tomorrow,
     schedule: tomorrowSchedule,
   })
