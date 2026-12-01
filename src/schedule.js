@@ -329,4 +329,547 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
       .first()
     const tomorrowTab = page
       .locator("button, a, div, label")
-      .filter({ hasText: /на завтра/i
+      .filter({ hasText: /на завтра/i })
+      .first()
+
+    let todayTimestamp = null
+    let todayStates = null
+    let updatedAt = null
+
+    if ((await todayTab.count()) > 0) {
+      const todayLabel = (await todayTab.innerText().catch(() => "")) || ""
+      todayTimestamp = parseDateFromTabText(todayLabel, new Date())
+      await todayTab.click().catch(() => {})
+      await page.waitForTimeout(400)
+    }
+
+    const todayTable = await readActiveTableData(page).catch(() => null)
+    if (todayTable) {
+      if (!todayTimestamp) {
+        todayTimestamp = parseDateFromTabText("", new Date())
+      }
+      todayStates = buildHourStates(todayTable.hourMap)
+      updatedAt = extractUpdateDateTime(todayTable.updatedAtRaw)
+    }
+
+    if (!todayStates) {
+      const emergencyNotice = await readEmergencyShutdownNotice(page)
+      if (emergencyNotice) {
+        console.log("✅ Shutdown notice detected.")
+        return {
+          emergency: {
+            reason: translateEmergencyReason(emergencyNotice.reasonRaw),
+            startTime: emergencyNotice.startTime,
+            restoreTime: emergencyNotice.restoreTime,
+          },
+          update:
+            extractUpdateDateTime(emergencyNotice.updatedAtRaw) ||
+            getCurrentTime(),
+        }
+      }
+
+      console.log("🔋 No scheduled table and no shutdown notice found.")
+      return {
+        today: null,
+        data: {},
+        emergency: null,
+        update: getCurrentTime(),
+      }
+    }
+
+    let tomorrowTimestamp = null
+    let tomorrowStates = null
+
+    if ((await tomorrowTab.count()) > 0 && todayTimestamp) {
+      const tomorrowLabel =
+        (await tomorrowTab.innerText().catch(() => "")) || ""
+      const hasDateInTomorrow = /\d{1,2}\.\d{1,2}\.\d{2,4}/.test(tomorrowLabel)
+      if (hasDateInTomorrow) {
+        tomorrowTimestamp = parseDateFromTabText(
+          tomorrowLabel,
+          new Date((todayTimestamp + 86400) * 1000)
+        )
+        await dismissAttentionModal(page)
+        await tomorrowTab.click().catch(() => {})
+        await page.waitForTimeout(500)
+        const tomorrowTable = await readActiveTableData(page).catch(() => null)
+        if (tomorrowTable) {
+          tomorrowStates = buildHourStates(tomorrowTable.hourMap)
+          if (!updatedAt && tomorrowTable.updatedAtRaw) {
+            updatedAt = extractUpdateDateTime(tomorrowTable.updatedAtRaw)
+          }
+        }
+      }
+    }
+
+    const dataByDay = {}
+    if (todayStates) {
+      dataByDay[todayTimestamp] = {
+        [ADDRESS_KEY]: todayStates,
+      }
+    }
+    if (tomorrowTimestamp && tomorrowStates) {
+      dataByDay[tomorrowTimestamp] = {
+        [ADDRESS_KEY]: tomorrowStates,
+      }
+    }
+
+    console.log("✅ Getting shutdowns data finished.")
+
+    return {
+      today: todayTimestamp,
+      data: dataByDay,
+      emergency: null,
+      update: updatedAt || getCurrentTime(),
+    }
+  } catch (error) {
+    console.error(`❌ Getting shutdowns data failed: ${error.message}.`)
+  } finally {
+    await browser.close()
+  }
+
+  if (attempt < RETRIES_MAX_COUNT) {
+    console.log("🌀 Try getting shutdowns data again...")
+    await new Promise((resolve) => setTimeout(resolve, RETRIES_TIMEOUT))
+    return await getShutdownsData({ attempt: attempt + 1 })
+  }
+
+  throw Error(
+    `❌ Getting shutdowns data failed after ${RETRIES_MAX_COUNT} retries.`
+  )
+}
+
+function generateSchedule({ data }) {
+  if (!data) return null
+
+  console.log("🌀 Generating schedule...")
+
+  try {
+    const [schedule, setSchedule] = useSchedule([])
+
+    hours.forEach((hour) => {
+      const state = data[hour + 1]
+
+      switch (state) {
+        case PowerState.ON:
+          setSchedule(createPeriod({ hour, power: true }))
+          break
+
+        case PowerState.OFF:
+          setSchedule(createPeriod({ hour, power: false }))
+          break
+
+        case PowerState.HALF_ON:
+          setSchedule(createPeriod({ hour, endMin: 30, power: true }))
+          setSchedule(createPeriod({ hour, startMin: 30, power: false }))
+          break
+
+        case PowerState.HALF_OFF:
+          setSchedule(createPeriod({ hour, endMin: 30, power: false }))
+          setSchedule(createPeriod({ hour, startMin: 30, power: true }))
+          break
+      }
+    })
+
+    console.log("✅ Generating schedule finished.")
+
+    return schedule
+  } catch (error) {
+    throw Error(`❌ Generating schedule failed: ${error.message}.`)
+  }
+}
+
+function parseDayToDate(dayValue) {
+  if (!dayValue && dayValue !== 0) return null
+
+  if (typeof dayValue === "number") {
+    const ms = dayValue < 1e12 ? dayValue * 1000 : dayValue
+    const date = new Date(ms)
+    return Number.isNaN(date.getTime()) ? null : date
+  }
+
+  const str = String(dayValue).trim()
+
+  if (/^\d+$/.test(str)) {
+    const num = Number(str)
+    const ms = num < 1e12 ? num * 1000 : num
+    const date = new Date(ms)
+    return Number.isNaN(date.getTime()) ? null : date
+  }
+
+  const dmyMatch = str.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/)
+  if (dmyMatch) {
+    const [, dd, mm, yyyy] = dmyMatch
+    const date = new Date(Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd), 12))
+    return Number.isNaN(date.getTime()) ? null : date
+  }
+
+  const ymdMatch = str.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/)
+  if (ymdMatch) {
+    const [, yyyy, mm, dd] = ymdMatch
+    const date = new Date(Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd), 12))
+    return Number.isNaN(date.getTime()) ? null : date
+  }
+
+  const parsed = new Date(str)
+  return Number.isNaN(parsed.getTime()) ? null : parsed
+}
+
+function formatDayHeading({ title, dayValue }) {
+  const date = parseDayToDate(dayValue)
+  if (!date) return title
+
+  const parts = new Intl.DateTimeFormat("ru-RU", {
+    timeZone: TIME_ZONE,
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    weekday: "long",
+  }).formatToParts(date)
+
+  const getPart = (type) => parts.find((p) => p.type === type)?.value || ""
+  const dd = getPart("day")
+  const mm = getPart("month")
+  const yyyy = getPart("year")
+  const weekdayRaw = getPart("weekday")
+  const weekday = weekdayRaw
+    ? weekdayRaw.charAt(0).toUpperCase() + weekdayRaw.slice(1)
+    : ""
+
+  if (!dd || !mm || !yyyy) return title
+
+  return weekday
+    ? `${title}, ${dd}.${mm}.${yyyy} (${weekday})`
+    : `${title}, ${dd}.${mm}.${yyyy}`
+}
+
+function parseTimeToMinutes(timeStr) {
+  const [hh, mm] = String(timeStr).split(":").map(Number)
+  return hh * 60 + mm
+}
+
+function getPeriodMinutes(begin, end) {
+  const start = parseTimeToMinutes(begin)
+  let finish = parseTimeToMinutes(end)
+  if (finish <= start) {
+    finish += 24 * 60
+  }
+  return Math.max(0, finish - start)
+}
+
+function formatHoursShort(minutes) {
+  const hours = minutes / 60
+  const formatted = Number.isInteger(hours)
+    ? String(hours)
+    : String(Number(hours.toFixed(1)))
+  return `${formatted} ч`
+}
+
+function formatTotalDuration(totalMinutes) {
+  const clamped = Math.max(0, Math.round(totalMinutes))
+  const hours = Math.floor(clamped / 60)
+  const minutes = clamped % 60
+  if (minutes === 0) return `${hours} ч`
+  if (hours === 0) return `${minutes} мин`
+  return `${hours} ч ${minutes} мин`
+}
+
+function getKyivNowContext() {
+  const now = new Date()
+  const parts = new Intl.DateTimeFormat("ru-RU", {
+    timeZone: TIME_ZONE,
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(now)
+
+  const getPart = (type) => parts.find((p) => p.type === type)?.value || "0"
+  const day = Number(getPart("day"))
+  const month = Number(getPart("month"))
+  const year = Number(getPart("year"))
+  const hour = Number(getPart("hour"))
+  const minute = Number(getPart("minute"))
+
+  return {
+    dayKey: `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`,
+    minutesFromMidnight: hour * 60 + minute,
+  }
+}
+
+function getDateDayKey(dayValue) {
+  const date = parseDayToDate(dayValue)
+  if (!date) return null
+  const parts = new Intl.DateTimeFormat("ru-RU", {
+    timeZone: TIME_ZONE,
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).formatToParts(date)
+
+  const getPart = (type) => parts.find((p) => p.type === type)?.value || ""
+  return `${getPart("year")}-${getPart("month")}-${getPart("day")}`
+}
+
+function buildCurrentStatusLine(schedule, dayValue) {
+  if (!Array.isArray(schedule) || schedule.length === 0) return null
+
+  const now = getKyivNowContext()
+  if (getDateDayKey(dayValue) !== now.dayKey) return null
+
+  const currentSlot = schedule.find((slot) => {
+    const start = parseTimeToMinutes(slot.begin)
+    let end = parseTimeToMinutes(slot.end)
+    if (end <= start) end += 24 * 60
+    return now.minutesFromMidnight >= start && now.minutesFromMidnight < end
+  })
+
+  if (!currentSlot) return null
+
+  const slotStart = parseTimeToMinutes(currentSlot.begin)
+  let slotEnd = parseTimeToMinutes(currentSlot.end)
+  if (slotEnd <= slotStart) slotEnd += 24 * 60
+
+  const remainingToChange = Math.max(0, slotEnd - now.minutesFromMidnight)
+
+  if (currentSlot.power) {
+    return `Сейчас: <b>свет есть</b> (до отключения: ~${formatTotalDuration(remainingToChange)})`
+  }
+
+  return `Сейчас: <b>отключение</b> (до включения: ~${formatTotalDuration(remainingToChange)})`
+}
+
+function generateScheduleText({ title, dayValue, schedule }) {
+  if (!schedule) return null
+
+  const heading = formatDayHeading({ title, dayValue })
+  const offPeriods = schedule.filter(({ power }) => !power)
+  const isShutdownsExists = offPeriods.length > 0
+
+  isShutdownsExists
+    ? console.log(`Power shutdowns detected: ${heading}.`)
+    : console.log(`No power shutdowns: ${heading}.`)
+
+  const statusLine = buildCurrentStatusLine(schedule, dayValue)
+
+  if (!isShutdownsExists) {
+    const lines = [`<b>${heading}:</b>`]
+    if (statusLine) lines.push(statusLine)
+    lines.push("Отключений по графику нет — свет в течение суток.")
+    lines.push("Всего со светом: 24 ч")
+    return lines.join("\n")
+  }
+
+  let totalOffMinutes = 0
+
+  const periods = offPeriods.map(({ begin, end }) => {
+    const durationMin = getPeriodMinutes(begin, end)
+    totalOffMinutes += durationMin
+    const approxHours = formatHoursShort(durationMin)
+    return `<code>${begin} — ${end}</code> (~${approxHours})`
+  })
+
+  const totalOnMinutes = Math.max(0, 24 * 60 - totalOffMinutes)
+
+  const lines = [`<b>${heading}:</b>`]
+  if (statusLine) lines.push(statusLine)
+  lines.push(...periods)
+  lines.push(`Всего без света: ${formatTotalDuration(totalOffMinutes)}`)
+  lines.push(`Всего со светом: ${formatTotalDuration(totalOnMinutes)}`)
+
+  return lines.join("\n")
+}
+
+function generateEmergencyText(emergency) {
+  if (!emergency) return null
+
+  const lines = [`<b>${emergency.reason}</b>`]
+  if (emergency.startTime) {
+    lines.push(`Начало: <code>${emergency.startTime}</code>`)
+  }
+  if (emergency.restoreTime) {
+    lines.push(`Ориентировочно до: <code>${emergency.restoreTime}</code>`)
+  }
+  return lines.join("\n")
+}
+
+function generateMessage({ sections, updatedAt }) {
+  console.log("🌀 Generating message...")
+
+  const addressLine = `📍 <i>${ADDRESS_CITY}, ${ADDRESS_STREET}, ${ADDRESS_HOUSE}</i>`
+  const body = [addressLine, ...sections.filter(Boolean)].join("\n\n")
+
+  const footer = [
+    `📢 <i>Данные сайта: ${updatedAt}</i>`,
+    `🤖 <i>Обновлено ботом: ${getCurrentTime()}</i>`,
+  ].join("\n")
+
+  return { body, footer }
+}
+
+async function sendNotification({ body, footer, attempt = 0 }) {
+  if (!TELEGRAM_BOT_TOKEN) throw Error("❌ Missing telegram bot token.")
+  if (!TELEGRAM_CHAT_ID) throw Error("❌ Missing telegram chat id.")
+
+  const chatIds = String(TELEGRAM_CHAT_ID)
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean)
+
+  if (!chatIds.length) throw Error("❌ Missing telegram chat id.")
+
+  console.log("🌀 Sending notification...")
+
+  const text = [body, footer].join("\n\n")
+  const lastState = loadLastMessage()
+  const isMapState =
+    lastState &&
+    typeof lastState === "object" &&
+    !Array.isArray(lastState) &&
+    lastState.chats &&
+    typeof lastState.chats === "object"
+
+  const nextState = {
+    body,
+    chats: isMapState ? { ...lastState.chats } : {},
+  }
+
+  if (!isMapState && lastState?.message_id && chatIds[0]) {
+    nextState.chats[chatIds[0]] = {
+      message_id: lastState.message_id,
+      body: lastState.body,
+    }
+  }
+
+  try {
+    let anySentOrUpdated = false
+
+    for (const chatId of chatIds) {
+      const prevChat = nextState.chats[chatId] || {}
+      const isBodyChanged = prevChat.body !== body
+      const hasMessage = Boolean(prevChat.message_id)
+      const isEdit = hasMessage && !isBodyChanged
+      const isReply = hasMessage && isBodyChanged
+
+      const response = await fetch(
+        `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/${
+          isEdit ? "editMessageText" : "sendMessage"
+        }`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text,
+            parse_mode: "HTML",
+            disable_notification: checkIsNight(),
+            message_id: isEdit ? prevChat.message_id : undefined,
+            reply_parameters: isReply
+              ? {
+                  message_id: prevChat.message_id,
+                  allow_sending_without_reply: true,
+                }
+              : undefined,
+          }),
+        }
+      )
+
+      const data = await response.json()
+
+      if (data.description?.includes("not modified")) {
+        console.log(`🟡 Notification not changed (${chatId}).`)
+        nextState.chats[chatId] = {
+          message_id: prevChat.message_id,
+          body,
+        }
+        anySentOrUpdated = true
+        continue
+      }
+
+      if (!data.ok) {
+        delete nextState.chats[chatId]
+        throw Error(`[${chatId}] ${data.description}`)
+      }
+
+      nextState.chats[chatId] = {
+        message_id: data.result.message_id,
+        body,
+      }
+      anySentOrUpdated = true
+      console.log(`🟢 Notification sent (${chatId}).`)
+    }
+
+    if (anySentOrUpdated) {
+      saveLastMessage(nextState)
+    }
+  } catch (error) {
+    console.error(`❌ Sending notification failed: ${error.message}.`)
+
+    if (attempt < RETRIES_MAX_COUNT) {
+      console.log("🌀 Try sending notification again...")
+      await new Promise((resolve) => setTimeout(resolve, RETRIES_TIMEOUT))
+      return await sendNotification({
+        body,
+        footer,
+        attempt: attempt + 1,
+      })
+    }
+
+    throw Error(
+      `❌ Sending notification failed after ${RETRIES_MAX_COUNT} retries.`
+    )
+  }
+}
+
+async function run() {
+  const data = await getShutdownsData()
+
+  if (data.emergency) {
+    const emergencyText = generateEmergencyText(data.emergency)
+    const message = generateMessage({
+      sections: [emergencyText],
+      updatedAt: data.update,
+    })
+    await sendNotification(message)
+    return
+  }
+
+  const { today } = data
+  const tomorrow = getNextDay({ data, day: today })
+
+  const todayData = data.data?.[today]?.[ADDRESS_KEY]
+  const tomorrowData = data.data?.[tomorrow]?.[ADDRESS_KEY]
+
+  const todaySchedule = generateSchedule({ data: todayData })
+  const tomorrowSchedule = generateSchedule({ data: tomorrowData })
+
+  if (!todaySchedule && !tomorrowSchedule) {
+    console.log("🔋 No schedule.")
+    return
+  }
+
+  const todayText = generateScheduleText({
+    title: DayTitleRu.TODAY,
+    dayValue: today,
+    schedule: todaySchedule,
+  })
+  const tomorrowText = generateScheduleText({
+    title: DayTitleRu.TOMORROW,
+    dayValue: tomorrow,
+    schedule: tomorrowSchedule,
+  })
+
+  const message = generateMessage({
+    sections: [todayText, tomorrowText],
+    updatedAt: data.update,
+  })
+
+  await sendNotification(message)
+}
+
+run().catch((error) => {
+  console.error(error.message)
+  process.exitCode = 1
+})
