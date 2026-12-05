@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 
 const TIME_ZONE = "Europe/Kyiv"
-const STATS_FILE_PATH = path.resolve(process.cwd(), "weekly-stats.json")
+const STATS_FILE_PATH = path.resolve(process.cwd(), "artifacts", "weekly-stats.json")
 
 function parseDayToDate(dayValue) {
   if (!dayValue && dayValue !== 0) return null
