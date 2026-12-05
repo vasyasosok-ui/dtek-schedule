@@ -1,4 +1,3 @@
-
 import fs from "node:fs"
 import path from "node:path"
 
@@ -59,10 +58,12 @@ function getKyivParts(date = new Date()) {
   const day = Number(get("day"))
   const hour = Number(get("hour"))
   const minute = Number(get("minute"))
-  const weekdayShort = get("weekday").toLowerCase()
+  const weekdayShort = get("weekday").toLowerCase().replace(/\.$/, "")
 
   const dayKey = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
   const utcMidday = new Date(Date.UTC(year, month - 1, day, 12, 0, 0))
+  // 1..7 где 1 — понедельник, 7 — воскресенье
+  const isoWeekday = utcMidday.getUTCDay() === 0 ? 7 : utcMidday.getUTCDay()
 
   return {
     year,
@@ -71,6 +72,7 @@ function getKyivParts(date = new Date()) {
     hour,
     minute,
     weekdayShort,
+    isoWeekday,
     dayKey,
     utcMidday,
   }
@@ -122,6 +124,7 @@ export function loadWeeklyStats() {
 
 export function saveWeeklyStats(stats) {
   try {
+    fs.mkdirSync(path.dirname(STATS_FILE_PATH), { recursive: true })
     fs.writeFileSync(STATS_FILE_PATH, JSON.stringify(stats, null, 2) + "\n", "utf8")
   } catch (error) {
     console.warn(`⚠️ Failed to save weekly stats: ${error.message}`)
@@ -159,24 +162,9 @@ export function recordDayScheduleStats({ dayValue, schedule, updatedAt }) {
 }
 
 function getPreviousWeekRange(nowKyiv) {
-  // В JS/Intl weekdayShort для понедельника обычно "пн", для воскресенья "вс"
-  const weekdayMap = {
-    "пн": 1,
-    "вт": 2,
-    "ср": 3,
-    "чт": 4,
-    "пт": 5,
-    "сб": 6,
-    "вс": 7,
-  }
-  const isoWeekday = weekdayMap[nowKyiv.weekdayShort] || 1
-
-  // Понедельник текущей недели
+  const isoWeekday = nowKyiv.isoWeekday || 1
   const currentMondayMs = nowKyiv.utcMidday.getTime() - (isoWeekday - 1) * 86400 * 1000
-  // Понедельник прошлой недели
   const prevMondayMs = currentMondayMs - 7 * 86400 * 1000
-  // Воскресенье прошлой недели
-  const prevSundayMs = currentMondayMs - 1 * 86400 * 1000
 
   const dayKeys = []
   for (let i = 0; i < 7; i++) {
@@ -185,17 +173,18 @@ function getPreviousWeekRange(nowKyiv) {
     dayKeys.push(parts.dayKey)
   }
 
-  const startKey = dayKeys[0]
-  const endKey = dayKeys[dayKeys.length - 1]
-
-  return { dayKeys, startKey, endKey }
+  return {
+    dayKeys,
+    startKey: dayKeys[0],
+    endKey: dayKeys[dayKeys.length - 1],
+  }
 }
 
 export function buildWeeklyReportIfDue({ addressLine, footer }) {
   const nowKyiv = getKyivParts(new Date())
 
   // Отправляем в понедельник с 08:00 по киевскому времени
-  const isMonday = nowKyiv.weekdayShort === "пн"
+  const isMonday = nowKyiv.isoWeekday === 1
   if (!isMonday || nowKyiv.hour < 8) {
     return null
   }
