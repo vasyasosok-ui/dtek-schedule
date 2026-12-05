@@ -21,6 +21,11 @@ import {
   RETRIES_TIMEOUT,
   RETRIES_MAX_COUNT,
 } from "./constants.js"
+import {
+  buildWeeklyReportIfDue,
+  markWeeklyReportSent,
+  recordDayScheduleStats,
+} from "./weekly-stats.js"
 
 const ADDRESS_KEY = "ADDRESS"
 const TIME_ZONE = "Europe/Kyiv"
@@ -695,18 +700,72 @@ function generateEmergencyText(emergency) {
   return lines.join("\n")
 }
 
-function generateMessage({ sections, updatedAt }) {
-  console.log("🌀 Generating message...")
+function buildAddressLine() {
+  return `📍 <i>${ADDRESS_CITY}, ${ADDRESS_STREET}, ${ADDRESS_HOUSE}</i>`
+}
 
-  const addressLine = `📍 <i>${ADDRESS_CITY}, ${ADDRESS_STREET}, ${ADDRESS_HOUSE}</i>`
-  const body = [addressLine, ...sections.filter(Boolean)].join("\n\n")
-
-  const footer = [
+function buildFooter(updatedAt) {
+  return [
     `📢 <i>Данные сайта: ${updatedAt}</i>`,
     `🤖 <i>Обновлено ботом: ${getCurrentTime()}</i>`,
   ].join("\n")
+}
+
+function generateMessage({ sections, updatedAt }) {
+  console.log("🌀 Generating message...")
+
+  const body = [buildAddressLine(), ...sections.filter(Boolean)].join("\n\n")
+  const footer = buildFooter(updatedAt)
 
   return { body, footer }
+}
+
+async function sendWeeklyReportIfDue(updatedAt) {
+  const weeklyReport = buildWeeklyReportIfDue({
+    addressLine: buildAddressLine(),
+    footer: buildFooter(updatedAt),
+  })
+
+  if (!weeklyReport) return
+
+  if (!TELEGRAM_BOT_TOKEN) throw Error("❌ Missing telegram bot token.")
+  if (!TELEGRAM_CHAT_ID) throw Error("❌ Missing telegram chat id.")
+
+  const chatIds = String(TELEGRAM_CHAT_ID)
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean)
+
+  if (!chatIds.length) throw Error("❌ Missing telegram chat id.")
+
+  let sentAny = false
+  for (const chatId of chatIds) {
+    const response = await fetch(
+      `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: weeklyReport.text,
+          parse_mode: "HTML",
+          disable_notification: checkIsNight(),
+        }),
+      }
+    )
+
+    const resData = await response.json()
+    if (resData.ok) {
+      sentAny = true
+      console.log(`📊 Weekly report sent (${chatId}).`)
+    } else {
+      console.warn(`⚠️ Weekly report failed for (${chatId}): ${resData.description}`)
+    }
+  }
+
+  if (sentAny) {
+    markWeeklyReportSent(weeklyReport.weekEndKey)
+  }
 }
 
 async function sendNotification({ body, footer, attempt = 0 }) {
@@ -833,6 +892,7 @@ async function run() {
       updatedAt: data.update,
     })
     await sendNotification(message)
+    await sendWeeklyReportIfDue(data.update)
     return
   }
 
@@ -845,8 +905,24 @@ async function run() {
   const todaySchedule = generateSchedule({ data: todayData })
   const tomorrowSchedule = generateSchedule({ data: tomorrowData })
 
+  if (today && todaySchedule) {
+    recordDayScheduleStats({
+      dayValue: today,
+      schedule: todaySchedule,
+      updatedAt: data.update,
+    })
+  }
+  if (tomorrow && tomorrowSchedule) {
+    recordDayScheduleStats({
+      dayValue: tomorrow,
+      schedule: tomorrowSchedule,
+      updatedAt: data.update,
+    })
+  }
+
   if (!todaySchedule && !tomorrowSchedule) {
     console.log("🔋 No schedule.")
+    await sendWeeklyReportIfDue(data.update)
     return
   }
 
@@ -867,6 +943,7 @@ async function run() {
   })
 
   await sendNotification(message)
+  await sendWeeklyReportIfDue(data.update)
 }
 
 run().catch((error) => {
