@@ -183,18 +183,19 @@ function getPreviousWeekRange(nowKyiv) {
 export function buildWeeklyReportIfDue({ addressLine, footer }) {
   const nowKyiv = getKyivParts(new Date())
 
-  // Отправляем в понедельник с 08:00 по киевскому времени
-  const isMonday = nowKyiv.isoWeekday === 1
-  if (!isMonday || nowKyiv.hour < 8) {
-    return null
-  }
+  // Временно для теста закомментированы проверки понедельника и часа:
+  // const isMonday = nowKyiv.isoWeekday === 1
+  // if (!isMonday || nowKyiv.hour < 8) {
+  //   return null
+  // }
 
   const stats = loadWeeklyStats()
   const { dayKeys, startKey, endKey } = getPreviousWeekRange(nowKyiv)
 
-  if (stats.lastSentWeekEnd === endKey) {
-    return null
-  }
+  // Временно для теста закомментировано, чтобы отчёт ушёл даже при lastSentWeekEnd === endKey:
+  // if (stats.lastSentWeekEnd === endKey) {
+  //   return null
+  // }
 
   let totalOff = 0
   let totalOn = 0
