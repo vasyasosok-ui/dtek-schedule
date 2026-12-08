@@ -187,6 +187,11 @@ async function readActiveTableData(page) {
       hourMap[idx + 1] = cell.className || ""
     })
 
+    const signature = cells
+      .slice(0, 24)
+      .map((cell) => cell.className || "")
+      .join("|")
+
     const bodyText = document.body?.innerText || ""
     const updateMatch = bodyText.match(
       /Дата (?:та час останнього )?оновлення інформації\s*(?:–|—|-|:)?\s*([^\n]+)/i
@@ -194,9 +199,27 @@ async function readActiveTableData(page) {
 
     return {
       hourMap,
+      signature,
       updatedAtRaw: updateMatch ? updateMatch[1].trim() : bodyText,
     }
   })
+}
+
+async function waitForTableSignatureChange(page, prevSignature, maxWaitMs = 2000) {
+  if (!prevSignature) {
+    await page.waitForTimeout(500)
+    return
+  }
+
+  const startedAt = Date.now()
+  while (Date.now() - startedAt < maxWaitMs) {
+    const current = await readActiveTableData(page).catch(() => null)
+    if (current && current.signature && current.signature !== prevSignature) {
+      await page.waitForTimeout(150)
+      return
+    }
+    await page.waitForTimeout(150)
+  }
 }
 
 function translateEmergencyReason(reasonRaw = "") {
@@ -293,7 +316,7 @@ function buildHourStates(hourMap) {
 
 const getShutdownsData = async ({ attempt = 0 } = {}) => {
   console.log(
-    `🌀 Getting shutdowns data for address (${ADDRESS_CITY}, ${ADDRESS_STREET}, ${ADDRESS_HOUSE})...`
+    `🌀 Getting shutdowns data for address (${ADDRESS_CITY}, ${ADDRESS_STREET},${ADDRESS_HOUSE})...`
   )
 
   const browser = await chromium.launch({ headless: true })
@@ -339,6 +362,7 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
 
     let todayTimestamp = null
     let todayStates = null
+    let todaySignature = null
     let updatedAt = null
 
     if ((await todayTab.count()) > 0) {
@@ -354,6 +378,7 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
         todayTimestamp = parseDateFromTabText("", new Date())
       }
       todayStates = buildHourStates(todayTable.hourMap)
+      todaySignature = todayTable.signature || null
       updatedAt = extractUpdateDateTime(todayTable.updatedAtRaw)
     }
 
@@ -396,7 +421,7 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
         )
         await dismissAttentionModal(page)
         await tomorrowTab.click().catch(() => {})
-        await page.waitForTimeout(500)
+        await waitForTableSignatureChange(page, todaySignature, 2000)
         const tomorrowTable = await readActiveTableData(page).catch(() => null)
         if (tomorrowTable) {
           tomorrowStates = buildHourStates(tomorrowTable.hourMap)
@@ -544,38 +569,14 @@ function formatDayHeading({ title, dayValue }) {
   if (!dd || !mm || !yyyy) return title
 
   return weekday
-    ? `${title}, ${dd}.${mm}.${yyyy} (${weekday})`
-    : `${title}, ${dd}.${mm}.${yyyy}`
-}
-
-function parseTimeToMinutes(timeStr) {
-  const [hh, mm] = String(timeStr).split(":").map(Number)
-  return hh * 60 + mm
-}
-
-function getPeriodMinutes(begin, end) {
-  const start = parseTimeToMinutes(begin)
-  let finish = parseTimeToMinutes(end)
-  if (finish <= start) {
-    finish += 24 * 60
-  }
-  return Math.max(0, finish - start)
-}
-
-function formatHoursShort(minutes) {
-  const hours = minutes / 60
-  const formatted = Number.isInteger(hours)
-    ? String(hours)
-    : String(Number(hours.toFixed(1)))
-  return `${formatted} ч`
+    ? `${title},${dd}.${mm}.${yyyy} (${weekday})` : `${title}, ${dd}.${mm}.${yyyy}` }  function parseTimeToMinutes(timeStr) { const [hh, mm] = String(timeStr).split(":").map(Number) return hh * 60 + mm }  function getPeriodMinutes(begin, end) { const start = parseTimeToMinutes(begin) let finish = parseTimeToMinutes(end) if (finish <= start) { finish += 24 * 60 } return Math.max(0, finish - start) }  function formatHoursShort(minutes) { const hours = minutes / 60 const formatted = Number.isInteger(hours) ? String(hours) : String(Number(hours.toFixed(1))) return `${formatted} ч`
 }
 
 function formatTotalDuration(totalMinutes) {
   const clamped = Math.max(0, Math.round(totalMinutes))
   const hours = Math.floor(clamped / 60)
   const minutes = clamped % 60
-  if (minutes === 0) return `${hours} ч`
-  if (hours === 0) return `${minutes} мин`
+  if (minutes === 0) return `${hours} ч` if (hours === 0) return `${minutes} мин`
   return `${hours} ч ${minutes} мин`
 }
 
@@ -599,23 +600,7 @@ function getKyivNowContext() {
   const minute = Number(getPart("minute"))
 
   return {
-    dayKey: `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`,
-    minutesFromMidnight: hour * 60 + minute,
-  }
-}
-
-function getDateDayKey(dayValue) {
-  const date = parseDayToDate(dayValue)
-  if (!date) return null
-  const parts = new Intl.DateTimeFormat("ru-RU", {
-    timeZone: TIME_ZONE,
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  }).formatToParts(date)
-
-  const getPart = (type) => parts.find((p) => p.type === type)?.value || ""
-  return `${getPart("year")}-${getPart("month")}-${getPart("day")}`
+    dayKey: `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`, minutesFromMidnight: hour * 60 + minute, } }  function getDateDayKey(dayValue) { const date = parseDayToDate(dayValue) if (!date) return null const parts = new Intl.DateTimeFormat("ru-RU", { timeZone: TIME_ZONE, day: "2-digit", month: "2-digit", year: "numeric", }).formatToParts(date)  const getPart = (type) => parts.find((p) => p.type === type)?.value \vert{}\vert{} "" return `${getPart("year")}-${getPart("month")}-${getPart("day")}`
 }
 
 function buildCurrentStatusLine(schedule, dayValue) {
@@ -640,10 +625,7 @@ function buildCurrentStatusLine(schedule, dayValue) {
   const remainingToChange = Math.max(0, slotEnd - now.minutesFromMidnight)
 
   if (currentSlot.power) {
-    return `Сейчас: <b>свет есть</b> (до отключения: ~${formatTotalDuration(remainingToChange)})`
-  }
-
-  return `Сейчас: <b>отключение</b> (до включения: ~${formatTotalDuration(remainingToChange)})`
+    return `Сейчас: <b>свет есть</b> (до отключения: ~${formatTotalDuration(remainingToChange)})` }  return `Сейчас: <b>отключение</b> (до включения: ~${formatTotalDuration(remainingToChange)})`
 }
 
 function generateScheduleText({ title, dayValue, schedule }) {
@@ -660,88 +642,22 @@ function generateScheduleText({ title, dayValue, schedule }) {
   const statusLine = buildCurrentStatusLine(schedule, dayValue)
 
   if (!isShutdownsExists) {
-    const lines = [`<b>${heading}:</b>`]
-    if (statusLine) lines.push(statusLine)
-    lines.push("Отключений по графику нет — свет в течение суток.")
-    lines.push("Всего со светом: 24 ч")
-    return lines.join("\n")
-  }
-
-  let totalOffMinutes = 0
-
-  const periods = offPeriods.map(({ begin, end }) => {
-    const durationMin = getPeriodMinutes(begin, end)
-    totalOffMinutes += durationMin
-    const approxHours = formatHoursShort(durationMin)
-    return `<code>${begin} — ${end}</code> (~${approxHours})`
+    const lines = [`<b>${heading}:</b>`] if (statusLine) lines.push(statusLine) lines.push("Отключений по графику нет — свет в течение суток.") lines.push("Всего со светом: 24 ч") return lines.join("\n") }  let totalOffMinutes = 0  const periods = offPeriods.map(({ begin, end }) => { const durationMin = getPeriodMinutes(begin, end) totalOffMinutes += durationMin const approxHours = formatHoursShort(durationMin) return `<code>${begin} — ${end}</code> (~${approxHours})`
   })
 
   const totalOnMinutes = Math.max(0, 24 * 60 - totalOffMinutes)
 
-  const lines = [`<b>${heading}:</b>`]
-  if (statusLine) lines.push(statusLine)
-  lines.push(...periods)
-  lines.push(`Всего без света: ${formatTotalDuration(totalOffMinutes)}`)
-  lines.push(`Всего со светом: ${formatTotalDuration(totalOnMinutes)}`)
-
-  return lines.join("\n")
-}
-
-function generateEmergencyText(emergency) {
-  if (!emergency) return null
-
-  const lines = [`<b>${emergency.reason}</b>`]
+  const lines = [`<b>${heading}:</b>`] if (statusLine) lines.push(statusLine) lines.push(...periods) lines.push(`Всего без света: ${formatTotalDuration(totalOffMinutes)}`)
+  lines.push(`Всего со светом: ${formatTotalDuration(totalOnMinutes)}`)  return lines.join("\n") }  function generateEmergencyText(emergency) { if (!emergency) return null  const lines = [`<b>${emergency.reason}</b>`]
   if (emergency.startTime) {
-    lines.push(`Начало: <code>${emergency.startTime}</code>`)
-  }
-  if (emergency.restoreTime) {
-    lines.push(`Ориентировочно до: <code>${emergency.restoreTime}</code>`)
+    lines.push(`Начало: <code>${emergency.startTime}</code>`) } if (emergency.restoreTime) { lines.push(`Ориентировочно до: <code>${emergency.restoreTime}</code>`)
   }
   return lines.join("\n")
 }
 
 function buildAddressLine() {
-  return `📍 <i>${ADDRESS_CITY}, ${ADDRESS_STREET}, ${ADDRESS_HOUSE}</i>`
-}
-
-function buildFooter(updatedAt) {
-  return [
-    `📢 <i>Данные сайта: ${updatedAt}</i>`,
-    `🤖 <i>Обновлено ботом: ${getCurrentTime()}</i>`,
-  ].join("\n")
-}
-
-function generateMessage({ sections, updatedAt }) {
-  console.log("🌀 Generating message...")
-
-  const body = [buildAddressLine(), ...sections.filter(Boolean)].join("\n\n")
-  const footer = buildFooter(updatedAt)
-
-  return { body, footer }
-}
-
-async function sendWeeklyReportIfDue(updatedAt) {
-  const weeklyReport = buildWeeklyReportIfDue({
-    addressLine: buildAddressLine(),
-    footer: buildFooter(updatedAt),
-  })
-
-  if (!weeklyReport) return
-
-  if (!TELEGRAM_BOT_TOKEN) throw Error("❌ Missing telegram bot token.")
-  if (!TELEGRAM_CHAT_ID) throw Error("❌ Missing telegram chat id.")
-
-  const chatIds = String(TELEGRAM_CHAT_ID)
-    .split(",")
-    .map((id) => id.trim())
-    .filter(Boolean)
-
-  if (!chatIds.length) throw Error("❌ Missing telegram chat id.")
-
-  let sentAny = false
-  for (const chatId of chatIds) {
-    const response = await fetch(
-      `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`,
+  return `📍 <i>${ADDRESS_CITY},${ADDRESS_STREET}, ${ADDRESS_HOUSE}</i>` }  function buildFooter(updatedAt) { return [ `📢 <i>Данные сайта: ${updatedAt}</i>`,
+    `🤖 <i>Обновлено ботом: ${getCurrentTime()}</i>`, ].join("\n") }  function generateMessage({ sections, updatedAt }) { console.log("🌀 Generating message...")  const body = [buildAddressLine(), ...sections.filter(Boolean)].join("\n\n") const footer = buildFooter(updatedAt)  return { body, footer } }  async function sendWeeklyReportIfDue(updatedAt) { const weeklyReport = buildWeeklyReportIfDue({ addressLine: buildAddressLine(), footer: buildFooter(updatedAt), })  if (!weeklyReport) return  if (!TELEGRAM_BOT_TOKEN) throw Error("❌ Missing telegram bot token.") if (!TELEGRAM_CHAT_ID) throw Error("❌ Missing telegram chat id.")  const chatIds = String(TELEGRAM_CHAT_ID) .split(",") .map((id) => id.trim()) .filter(Boolean)  if (!chatIds.length) throw Error("❌ Missing telegram chat id.")  let sentAny = false for (const chatId of chatIds) { const response = await fetch( `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -759,7 +675,7 @@ async function sendWeeklyReportIfDue(updatedAt) {
       sentAny = true
       console.log(`📊 Weekly report sent (${chatId}).`)
     } else {
-      console.warn(`⚠️ Weekly report failed for (${chatId}): ${resData.description}`)
+      console.warn(`⚠️ Weekly report failed for (${chatId}):${resData.description}`)
     }
   }
 
@@ -849,7 +765,7 @@ async function sendNotification({ body, footer, attempt = 0 }) {
 
       if (!data.ok) {
         delete nextState.chats[chatId]
-        throw Error(`[${chatId}] ${data.description}`)
+        throw Error(`[${chatId}]${data.description}`)
       }
 
       nextState.chats[chatId] = {
@@ -864,89 +780,4 @@ async function sendNotification({ body, footer, attempt = 0 }) {
       saveLastMessage(nextState)
     }
   } catch (error) {
-    console.error(`❌ Sending notification failed: ${error.message}.`)
-
-    if (attempt < RETRIES_MAX_COUNT) {
-      console.log("🌀 Try sending notification again...")
-      await new Promise((resolve) => setTimeout(resolve, RETRIES_TIMEOUT))
-      return await sendNotification({
-        body,
-        footer,
-        attempt: attempt + 1,
-      })
-    }
-
-    throw Error(
-      `❌ Sending notification failed after ${RETRIES_MAX_COUNT} retries.`
-    )
-  }
-}
-
-async function run() {
-  const data = await getShutdownsData()
-
-  if (data.emergency) {
-    const emergencyText = generateEmergencyText(data.emergency)
-    const message = generateMessage({
-      sections: [emergencyText],
-      updatedAt: data.update,
-    })
-    await sendNotification(message)
-    await sendWeeklyReportIfDue(data.update)
-    return
-  }
-
-  const { today } = data
-  const tomorrow = getNextDay({ data, day: today })
-
-  const todayData = data.data?.[today]?.[ADDRESS_KEY]
-  const tomorrowData = data.data?.[tomorrow]?.[ADDRESS_KEY]
-
-  const todaySchedule = generateSchedule({ data: todayData })
-  const tomorrowSchedule = generateSchedule({ data: tomorrowData })
-
-  if (today && todaySchedule) {
-    recordDayScheduleStats({
-      dayValue: today,
-      schedule: todaySchedule,
-      updatedAt: data.update,
-    })
-  }
-  if (tomorrow && tomorrowSchedule) {
-    recordDayScheduleStats({
-      dayValue: tomorrow,
-      schedule: tomorrowSchedule,
-      updatedAt: data.update,
-    })
-  }
-
-  if (!todaySchedule && !tomorrowSchedule) {
-    console.log("🔋 No schedule.")
-    await sendWeeklyReportIfDue(data.update)
-    return
-  }
-
-  const todayText = generateScheduleText({
-    title: DayTitleRu.TODAY,
-    dayValue: today,
-    schedule: todaySchedule,
-  })
-  const tomorrowText = generateScheduleText({
-    title: DayTitleRu.TOMORROW,
-    dayValue: tomorrow,
-    schedule: tomorrowSchedule,
-  })
-
-  const message = generateMessage({
-    sections: [todayText, tomorrowText],
-    updatedAt: data.update,
-  })
-
-  await sendNotification(message)
-  await sendWeeklyReportIfDue(data.update)
-}
-
-run().catch((error) => {
-  console.error(error.message)
-  process.exitCode = 1
-})
+    console.error(`❌
