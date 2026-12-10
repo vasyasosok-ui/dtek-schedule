@@ -193,7 +193,9 @@ async function readActiveTableData(page) {
   return await page.evaluate(() => {
     const tables = Array.from(document.querySelectorAll("table"))
     const table =
-      tables.find((t) => t.querySelectorAll("tbody tr td[class*='cell-']").length >= 24) ||
+      tables.find(
+        (t) => t.querySelectorAll("tbody tr td[class*='cell-']").length >= 24
+      ) ||
       tables[0] ||
       null
     if (!table) return null
@@ -710,7 +712,7 @@ function buildEffectiveTimeline(todaySchedule, tomorrowSchedule) {
     if (prev && prev.power === slot.power && prev.end === start) {
       prev.end = end
     } else {
-      normalized.push({ start, end, power: Boolean(slot.power), crossesMidnight: false })
+      normalized.push({ start, end, power: Boolean(slot.power) })
     }
   }
 
@@ -722,7 +724,7 @@ function buildEffectiveTimeline(todaySchedule, tomorrowSchedule) {
     if (prev && prev.power === slot.power && prev.end === start) {
       prev.end = end
     } else {
-      normalized.push({ start, end, power: Boolean(slot.power), crossesMidnight: true })
+      normalized.push({ start, end, power: Boolean(slot.power) })
     }
   }
 
@@ -744,17 +746,18 @@ function buildCurrentStatusLine(schedule, dayValue, tomorrowSchedule = null) {
   if (!currentSlot) return null
 
   const remainingToChange = Math.max(0, currentSlot.end - now.minutesFromMidnight)
-  const hitsMidnightWithoutTomorrow = !hasTomorrow && currentSlot.end === 24 * 60
+  const hitsDayBoundaryWithoutTomorrow =
+    !hasTomorrow && currentSlot.end % (24 * 60) === 0
 
   if (currentSlot.power) {
-    if (hitsMidnightWithoutTomorrow) {
-      return `Сейчас: <b>свет есть</b> (до конца суток: ~${formatTotalDuration(remainingToChange)})`
+    if (hitsDayBoundaryWithoutTomorrow) {
+      return "Сейчас: <b>свет есть</b>"
     }
     return `Сейчас: <b>свет есть</b> (до отключения: ~${formatTotalDuration(remainingToChange)})`
   }
 
-  if (hitsMidnightWithoutTomorrow) {
-    return `Сейчас: <b>отключение</b> (до конца суток: ~${formatTotalDuration(remainingToChange)})`
+  if (hitsDayBoundaryWithoutTomorrow) {
+    return "Сейчас: <b>отключение</b>"
   }
   return `Сейчас: <b>отключение</b> (до включения: ~${formatTotalDuration(remainingToChange)})`
 }
