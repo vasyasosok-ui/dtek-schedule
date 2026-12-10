@@ -220,21 +220,23 @@ async function readActiveTableData(page) {
   })
 }
 
-async function waitForTableSignatureChange(page, prevSignature, maxWaitMs = 4000) {
+async function waitForTableSignatureChange(page, prevSignature, maxWaitMs = 6000) {
   if (!prevSignature) {
     await page.waitForTimeout(500)
-    return
+    return true
   }
 
   const startedAt = Date.now()
   while (Date.now() - startedAt < maxWaitMs) {
     const current = await readActiveTableData(page).catch(() => null)
     if (current && current.signature && current.signature !== prevSignature) {
-      await page.waitForTimeout(150)
-      return
+      await page.waitForTimeout(200)
+      return true
     }
     await page.waitForTimeout(150)
   }
+
+  return false
 }
 
 function translateEmergencyReason(reasonRaw = "") {
@@ -442,9 +444,19 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
 
       await dismissAttentionModal(page)
       await tomorrowTab.click().catch(() => {})
-      await waitForTableSignatureChange(page, todaySignature, 4000)
+      const tableChanged = await waitForTableSignatureChange(
+        page,
+        todaySignature,
+        6000
+      )
       const tomorrowTable = await readActiveTableData(page).catch(() => null)
-      if (tomorrowTable) {
+
+      if (
+        tomorrowTable &&
+        tableChanged &&
+        tomorrowTable.signature &&
+        tomorrowTable.signature !== todaySignature
+      ) {
         tomorrowStates = buildHourStates(tomorrowTable.hourMap)
         if (tomorrowStates) {
           console.log(
@@ -454,6 +466,10 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
         if (!updatedAt && tomorrowTable.updatedAtRaw) {
           updatedAt = extractUpdateDateTime(tomorrowTable.updatedAtRaw)
         }
+      } else {
+        console.log(
+          "⚠️ Tomorrow table did not change signature after click, skipping tomorrow schedule."
+        )
       }
     }
 
