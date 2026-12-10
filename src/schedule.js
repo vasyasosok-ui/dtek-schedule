@@ -187,11 +187,15 @@ async function selectAutocompleteOption(page, inputLocator, value) {
 async function readActiveTableData(page) {
   await page.locator("table tbody tr td[class*='cell-']").first().waitFor({
     state: "visible",
-    timeout: 4000,
+    timeout: 5000,
   })
 
   return await page.evaluate(() => {
-    const table = document.querySelector("table")
+    const tables = Array.from(document.querySelectorAll("table"))
+    const table =
+      tables.find((t) => t.querySelectorAll("tbody tr td[class*='cell-']").length >= 24) ||
+      tables[0] ||
+      null
     if (!table) return null
 
     const cells = Array.from(table.querySelectorAll("tbody tr td[class*='cell-']"))
@@ -230,13 +234,21 @@ async function waitForTableSignatureChange(page, prevSignature, maxWaitMs = 6000
   while (Date.now() - startedAt < maxWaitMs) {
     const current = await readActiveTableData(page).catch(() => null)
     if (current && current.signature && current.signature !== prevSignature) {
-      await page.waitForTimeout(200)
+      await page.waitForTimeout(250)
       return true
     }
     await page.waitForTimeout(150)
   }
 
   return false
+}
+
+function areHourStatesEqual(a, b) {
+  if (!a || !b) return false
+  for (let h = 1; h <= 24; h++) {
+    if (a[h] !== b[h]) return false
+  }
+  return true
 }
 
 function translateEmergencyReason(reasonRaw = "") {
@@ -450,25 +462,26 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
         6000
       )
       const tomorrowTable = await readActiveTableData(page).catch(() => null)
+      const candidateTomorrowStates = tomorrowTable
+        ? buildHourStates(tomorrowTable.hourMap)
+        : null
 
-      if (
-        tomorrowTable &&
-        tableChanged &&
-        tomorrowTable.signature &&
-        tomorrowTable.signature !== todaySignature
-      ) {
-        tomorrowStates = buildHourStates(tomorrowTable.hourMap)
-        if (tomorrowStates) {
-          console.log(
-            `📅 Tomorrow schedule detected (${getDateDayKey(tomorrowTimestamp) || tomorrowTimestamp}).`
-          )
-        }
+      const looksLikeUnchangedTodayTable =
+        !tableChanged &&
+        (!tomorrowTable?.signature || tomorrowTable.signature === todaySignature) &&
+        areHourStatesEqual(candidateTomorrowStates, todayStates)
+
+      if (candidateTomorrowStates && !looksLikeUnchangedTodayTable) {
+        tomorrowStates = candidateTomorrowStates
+        console.log(
+          `📅 Tomorrow schedule detected (${getDateDayKey(tomorrowTimestamp) || tomorrowTimestamp}).`
+        )
         if (!updatedAt && tomorrowTable.updatedAtRaw) {
           updatedAt = extractUpdateDateTime(tomorrowTable.updatedAtRaw)
         }
       } else {
         console.log(
-          "⚠️ Tomorrow table did not change signature after click, skipping tomorrow schedule."
+          "⚠️ Tomorrow schedule not ready or unchanged after click, waiting for next run."
         )
       }
     }
@@ -684,35 +697,69 @@ function getDateDayKey(dayValue) {
   return `${getPart("year")}-${getPart("month")}-${getPart("day")}`
 }
 
-function buildCurrentStatusLine(schedule, dayValue) {
+function buildEffectiveTimeline(todaySchedule, tomorrowSchedule) {
+  const baseSlots = Array.isArray(todaySchedule) ? todaySchedule : []
+  const nextSlots = Array.isArray(tomorrowSchedule) ? tomorrowSchedule : []
+
+  const normalized = []
+  for (const slot of baseSlots) {
+    const start = parseTimeToMinutes(slot.begin)
+    let end = parseTimeToMinutes(slot.end)
+    if (end <= start) end += 24 * 60
+    const prev = normalized[normalized.length - 1]
+    if (prev && prev.power === slot.power && prev.end === start) {
+      prev.end = end
+    } else {
+      normalized.push({ start, end, power: Boolean(slot.power), crossesMidnight: false })
+    }
+  }
+
+  for (const slot of nextSlots) {
+    const start = parseTimeToMinutes(slot.begin) + 24 * 60
+    let end = parseTimeToMinutes(slot.end) + 24 * 60
+    if (end <= start) end += 24 * 60
+    const prev = normalized[normalized.length - 1]
+    if (prev && prev.power === slot.power && prev.end === start) {
+      prev.end = end
+    } else {
+      normalized.push({ start, end, power: Boolean(slot.power), crossesMidnight: true })
+    }
+  }
+
+  return normalized
+}
+
+function buildCurrentStatusLine(schedule, dayValue, tomorrowSchedule = null) {
   if (!Array.isArray(schedule) || schedule.length === 0) return null
 
   const now = getKyivNowContext()
   if (getDateDayKey(dayValue) !== now.dayKey) return null
 
-  const currentSlot = schedule.find((slot) => {
-    const start = parseTimeToMinutes(slot.begin)
-    let end = parseTimeToMinutes(slot.end)
-    if (end <= start) end += 24 * 60
-    return now.minutesFromMidnight >= start && now.minutesFromMidnight < end
-  })
+  const hasTomorrow = Array.isArray(tomorrowSchedule) && tomorrowSchedule.length > 0
+  const timeline = buildEffectiveTimeline(schedule, tomorrowSchedule)
 
+  const currentSlot = timeline.find(
+    (slot) => now.minutesFromMidnight >= slot.start && now.minutesFromMidnight < slot.end
+  )
   if (!currentSlot) return null
 
-  const slotStart = parseTimeToMinutes(currentSlot.begin)
-  let slotEnd = parseTimeToMinutes(currentSlot.end)
-  if (slotEnd <= slotStart) slotEnd += 24 * 60
-
-  const remainingToChange = Math.max(0, slotEnd - now.minutesFromMidnight)
+  const remainingToChange = Math.max(0, currentSlot.end - now.minutesFromMidnight)
+  const hitsMidnightWithoutTomorrow = !hasTomorrow && currentSlot.end === 24 * 60
 
   if (currentSlot.power) {
+    if (hitsMidnightWithoutTomorrow) {
+      return `Сейчас: <b>свет есть</b> (до конца суток: ~${formatTotalDuration(remainingToChange)})`
+    }
     return `Сейчас: <b>свет есть</b> (до отключения: ~${formatTotalDuration(remainingToChange)})`
   }
 
+  if (hitsMidnightWithoutTomorrow) {
+    return `Сейчас: <b>отключение</b> (до конца суток: ~${formatTotalDuration(remainingToChange)})`
+  }
   return `Сейчас: <b>отключение</b> (до включения: ~${formatTotalDuration(remainingToChange)})`
 }
 
-function generateScheduleText({ title, dayValue, schedule }) {
+function generateScheduleText({ title, dayValue, schedule, tomorrowSchedule = null }) {
   if (!schedule) return null
 
   const heading = formatDayHeading({ title, dayValue })
@@ -723,7 +770,7 @@ function generateScheduleText({ title, dayValue, schedule }) {
     ? console.log(`Power shutdowns detected: ${heading}.`)
     : console.log(`No power shutdowns: ${heading}.`)
 
-  const statusLine = buildCurrentStatusLine(schedule, dayValue)
+  const statusLine = buildCurrentStatusLine(schedule, dayValue, tomorrowSchedule)
 
   if (!isShutdownsExists) {
     const lines = [`<b>${heading}:</b>`]
@@ -1012,6 +1059,7 @@ async function run() {
     title: DayTitleRu.TODAY,
     dayValue: today,
     schedule: todaySchedule,
+    tomorrowSchedule,
   })
   const tomorrowText = generateScheduleText({
     title: DayTitleRu.TOMORROW,
