@@ -205,7 +205,7 @@ async function readActiveTableData(page) {
   })
 }
 
-async function waitForTableSignatureChange(page, prevSignature, maxWaitMs = 2000) {
+async function waitForTableSignatureChange(page, prevSignature, maxWaitMs = 4000) {
   if (!prevSignature) {
     await page.waitForTimeout(500)
     return
@@ -413,21 +413,23 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
     if ((await tomorrowTab.count()) > 0 && todayTimestamp) {
       const tomorrowLabel =
         (await tomorrowTab.innerText().catch(() => "")) || ""
-      const hasDateInTomorrow = /\d{1,2}\.\d{1,2}\.\d{2,4}/.test(tomorrowLabel)
-      if (hasDateInTomorrow) {
-        tomorrowTimestamp = parseDateFromTabText(
-          tomorrowLabel,
-          new Date((todayTimestamp + 86400) * 1000)
-        )
-        await dismissAttentionModal(page)
-        await tomorrowTab.click().catch(() => {})
-        await waitForTableSignatureChange(page, todaySignature, 2000)
-        const tomorrowTable = await readActiveTableData(page).catch(() => null)
-        if (tomorrowTable) {
-          tomorrowStates = buildHourStates(tomorrowTable.hourMap)
-          if (!updatedAt && tomorrowTable.updatedAtRaw) {
-            updatedAt = extractUpdateDateTime(tomorrowTable.updatedAtRaw)
-          }
+      tomorrowTimestamp = parseDateFromTabText(
+        tomorrowLabel,
+        new Date((todayTimestamp + 86400) * 1000)
+      )
+      await dismissAttentionModal(page)
+      await tomorrowTab.click().catch(() => {})
+      await waitForTableSignatureChange(page, todaySignature, 4000)
+      const tomorrowTable = await readActiveTableData(page).catch(() => null)
+      if (tomorrowTable) {
+        tomorrowStates = buildHourStates(tomorrowTable.hourMap)
+        if (tomorrowStates) {
+          console.log(
+            `📅 Tomorrow schedule detected (${getDateDayKey(tomorrowTimestamp) || tomorrowTimestamp}).`
+          )
+        }
+        if (!updatedAt && tomorrowTable.updatedAtRaw) {
+          updatedAt = extractUpdateDateTime(tomorrowTable.updatedAtRaw)
         }
       }
     }
