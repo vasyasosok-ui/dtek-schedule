@@ -643,31 +643,40 @@ function getDateDayKey(dayValue) {
   return `${getPart("year")}-${getPart("month")}-${getPart("day")}`
 }
 
-function buildCurrentStatusLine(schedule, dayValue) {
+function buildCurrentStatusLine(schedule, dayValue, tomorrowSchedule = null) {
   if (!Array.isArray(schedule) || schedule.length === 0) return null
 
   const now = getKyivNowContext()
   if (getDateDayKey(dayValue) !== now.dayKey) return null
 
-  const currentSlot = schedule.find((slot) => {
-    const start = parseTimeToMinutes(slot.begin)
-    let end = parseTimeToMinutes(slot.end)
-    if (end <= start) end += 24 * 60
-    return now.minutesFromMidnight >= start && now.minutesFromMidnight < end
-  })
+  const hasTomorrow = Array.isArray(tomorrowSchedule) && tomorrowSchedule.length > 0
+  const hasOffToday = schedule.some((slot) => !slot.power)
+  const timeline = buildEffectiveTimeline(schedule, tomorrowSchedule)
 
+  const currentSlot = timeline.find(
+    (slot) => now.minutesFromMidnight >= slot.start && now.minutesFromMidnight < slot.end
+  )
   if (!currentSlot) return null
 
-  const slotStart = parseTimeToMinutes(currentSlot.begin)
-  let slotEnd = parseTimeToMinutes(currentSlot.end)
-  if (slotEnd <= slotStart) slotEnd += 24 * 60
+  const remainingToChange = Math.max(0, currentSlot.end - now.minutesFromMidnight)
+  const hitsDayBoundaryWithoutTomorrow =
+    !hasTomorrow && currentSlot.end % (24 * 60) === 0
 
-  const remainingToChange = Math.max(0, slotEnd - now.minutesFromMidnight)
+  // Если сегодня отключений нет вообще и завтрашнего графика ещё нет — не считаем до 24:00
+  if (!hasOffToday && !hasTomorrow && currentSlot.power) {
+    return "Сейчас: <b>свет есть</b>"
+  }
 
   if (currentSlot.power) {
+    if (hitsDayBoundaryWithoutTomorrow) {
+      return "Сейчас: <b>свет есть</b>"
+    }
     return `Сейчас: <b>свет есть</b> (до отключения: ~${formatTotalDuration(remainingToChange)})`
   }
 
+  if (hitsDayBoundaryWithoutTomorrow) {
+    return "Сейчас: <b>отключение</b>"
+  }
   return `Сейчас: <b>отключение</b> (до включения: ~${formatTotalDuration(remainingToChange)})`
 }
 
