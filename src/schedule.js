@@ -359,6 +359,7 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
   let context = null
   let page = null
   let mainResponse = null
+  let forbiddenDetected = false
 
   try {
     context = await browser.newContext({
@@ -376,6 +377,10 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
       waitUntil: "domcontentloaded",
       timeout: 30000,
     })
+    if (mainResponse && mainResponse.status() === 403) {
+      forbiddenDetected = true
+      throw new Error("HTTP 403 Forbidden from DTEK site")
+    }
     await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {})
 
     await dismissAttentionModal(page)
@@ -555,6 +560,19 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
   } finally {
     await context?.close().catch(() => {})
     await browser.close()
+  }
+
+  if (forbiddenDetected) {
+    console.warn(
+      "🛑 DTEK blocked GitHub Actions runner IP (403). Skipping retries for this run."
+    )
+    return {
+      blocked: true,
+      today: null,
+      data: {},
+      emergency: null,
+      update: getCurrentTime(),
+    }
   }
 
   if (attempt < RETRIES_MAX_COUNT) {
@@ -1062,6 +1080,11 @@ function logRecordedDay(dayKey, schedule, updatedAt) {
 
 async function run() {
   const data = await getShutdownsData()
+
+  if (data.blocked) {
+    console.log("ℹ️ Skipping Telegram notification because DTEK returned 403.")
+    return
+  }
 
   if (data.emergency) {
     const emergencyText = generateEmergencyText(data.emergency)
