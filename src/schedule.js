@@ -351,9 +351,10 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
   )
 
   const browser = await chromium.launch({ headless: true })
+  let page = null
 
   try {
-    const page = await browser.newPage()
+    page = await browser.newPage()
     await page.goto(SHUTDOWNS_PAGE, {
       waitUntil: "domcontentloaded",
       timeout: 30000,
@@ -510,6 +511,16 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
     }
   } catch (error) {
     console.error(`❌ Getting shutdowns data failed: ${error.message}.`)
+    if (page) {
+      const currentUrl = page.url()
+      const pageTitle = await page.title().catch(() => "n/a")
+      const bodySnippet = await page
+        .evaluate(() => (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 400))
+        .catch(() => "n/a")
+      console.error(
+        `🔎 Debug info: url=${currentUrl} | title=${pageTitle} | text=${bodySnippet}`
+      )
+    }
   } finally {
     await browser.close()
   }
