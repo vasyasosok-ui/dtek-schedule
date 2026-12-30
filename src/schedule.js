@@ -29,6 +29,8 @@ import {
 
 const ADDRESS_KEY = "ADDRESS"
 const TIME_ZONE = "Europe/Kyiv"
+const DEFAULT_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 const DayTitleRu = Object.freeze({
   TODAY: "График отключений на сегодня",
@@ -304,7 +306,7 @@ async function readEmergencyShutdownNotice(page) {
       /Орієнтовний час відновлення електроенергії\s*(?:–|—|-|:)\s*([^\n]+)/i
     )
     const updateMatch = rawText.match(
-      /Дата оновлення інформації\s*(?:–|—|-|:)\s*([^\n]+)/i
+      /Дата оновлення інформації\s*(?:–|—|-|:)?\s*([^\n]+)/i
     )
 
     const reason = reasonMatch
@@ -350,15 +352,31 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
     `🌀 Getting shutdowns data for address (${ADDRESS_CITY}, ${ADDRESS_STREET}, ${ADDRESS_HOUSE})...`
   )
 
-  const browser = await chromium.launch({ headless: true })
+  const browser = await chromium.launch({
+    headless: true,
+    args: ["--disable-blink-features=AutomationControlled"],
+  })
+  let context = null
   let page = null
+  let mainResponse = null
 
   try {
-    page = await browser.newPage()
-    await page.goto(SHUTDOWNS_PAGE, {
+    context = await browser.newContext({
+      locale: "uk-UA",
+      timezoneId: TIME_ZONE,
+      viewport: { width: 1366, height: 768 },
+      userAgent: DEFAULT_USER_AGENT,
+    })
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, "webdriver", { get: () => undefined })
+    })
+
+    page = await context.newPage()
+    mainResponse = await page.goto(SHUTDOWNS_PAGE, {
       waitUntil: "domcontentloaded",
       timeout: 30000,
     })
+    await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {})
 
     await dismissAttentionModal(page)
     await page.waitForTimeout(400)
@@ -512,16 +530,30 @@ const getShutdownsData = async ({ attempt = 0 } = {}) => {
   } catch (error) {
     console.error(`❌ Getting shutdowns data failed: ${error.message}.`)
     if (page) {
+      const status = mainResponse ? mainResponse.status() : "n/a"
+      const statusText = mainResponse ? mainResponse.statusText() : "n/a"
+      const serverHeader = mainResponse
+        ? mainResponse.headers()["server"] || "n/a"
+        : "n/a"
+      const cfRay = mainResponse
+        ? mainResponse.headers()["cf-ray"] || "n/a"
+        : "n/a"
       const currentUrl = page.url()
       const pageTitle = await page.title().catch(() => "n/a")
       const bodySnippet = await page
-        .evaluate(() => (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 400))
+        .evaluate(() =>
+          (document.body?.innerText || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 400)
+        )
         .catch(() => "n/a")
       console.error(
-        `🔎 Debug info: url=${currentUrl} | title=${pageTitle} | text=${bodySnippet}`
+        `🔎 Debug info: status=${status} ${statusText} | server=${serverHeader} | cf-ray=${cfRay} | url=${currentUrl} | title=${pageTitle} | text=${bodySnippet}`
       )
     }
   } finally {
+    await context?.close().catch(() => {})
     await browser.close()
   }
 
